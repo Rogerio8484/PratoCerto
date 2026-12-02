@@ -1,6 +1,6 @@
 import express from 'express';
-import Database from 'better-sqlite3';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { BASE_FOODS, MEAL_TYPE_META, TACO_REFERENCE_CATALOG } from './src/data/foods.ts';
 import {
@@ -28,20 +28,67 @@ import type {
   WeightEntry,
 } from './src/types.ts';
 
-const PORT = Number(process.env.PORT) || 3000;
+interface SqliteStatementLike {
+  get: (...params: unknown[]) => unknown;
+  all: (...params: unknown[]) => unknown[];
+  run: (...params: unknown[]) => unknown;
+}
+
+interface SqliteDatabaseLike {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => SqliteStatementLike;
+}
+
+const rawPort = process.env.PORT;
+const PORT: number | string = rawPort
+  ? /^\d+$/.test(rawPort)
+    ? Number(rawPort)
+    : rawPort
+  : 3000;
+
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
-  Boolean(process.argv[1]?.endsWith('server.js'));
+  Boolean(process.argv[1]?.endsWith('server.js')) ||
+  Boolean(process.argv[1]?.endsWith('server.mjs'));
 
-// Initialize local SQLite database
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+function resolveWritableDataDir(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'data'),
+    path.join(os.homedir(), '.pratocerto-data'),
+    path.join(os.tmpdir(), 'pratocerto-data'),
+  ];
+  for (const dir of candidates) {
+    try {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {
+      // Try next writable fallback directory
+    }
+  }
+  return os.tmpdir();
 }
+
+async function openSqliteDatabase(dbPath: string): Promise<{ db: SqliteDatabaseLike; engine: string }> {
+  try {
+    const mod = await import('better-sqlite3');
+    const BetterSqlite = mod.default;
+    const instance = new BetterSqlite(dbPath) as unknown as SqliteDatabaseLike;
+    return { db: instance, engine: 'better-sqlite3' };
+  } catch (err) {
+    console.warn('better-sqlite3 indisponível neste ambiente, usando node:sqlite nativo:', err);
+    const { DatabaseSync } = await import('node:sqlite');
+    const instance = new DatabaseSync(dbPath) as unknown as SqliteDatabaseLike;
+    return { db: instance, engine: 'node:sqlite' };
+  }
+}
+
+const DATA_DIR = resolveWritableDataDir();
 const DB_PATH = path.join(DATA_DIR, 'pratocerto.db');
-const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+const { db, engine: SQLITE_ENGINE } = await openSqliteDatabase(DB_PATH);
+db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS profile (
@@ -1074,6 +1121,10 @@ async function startServer() {
     }
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, engine: SQLITE_ENGINE });
+  });
+
   const distDir = path.resolve(process.cwd(), 'dist');
   const distIndex = path.join(distDir, 'index.html');
 
@@ -1096,9 +1147,18 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PratoCerto rodando em http://localhost:${PORT}`);
-  });
+  if (typeof PORT === 'number') {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`PratoCerto rodando em http://localhost:${PORT} (SQLite: ${SQLITE_ENGINE})`);
+    });
+  } else {
+    app.listen(PORT, () => {
+      console.log(`PratoCerto rodando no socket ${PORT} (SQLite: ${SQLITE_ENGINE})`);
+    });
+  }
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Erro fatal ao iniciar PratoCerto:', err);
+  process.exit(1);
+});
