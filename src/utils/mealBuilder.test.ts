@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BASE_FOODS } from '../data/foods';
+import {
+  addFreeFoodToPlate,
+  addManualFoodsToPlate,
+  adjustPlateItemQuantity,
+  assembleMealPlate,
+  computePlateTotals,
+  normalizeLegacyMealItems,
+} from './mealBuilder';
+import type { MealLog } from '../types';
+
+const byId = (id: string) => {
+  const found = BASE_FOODS.find((f) => f.id === id);
+  if (!found) throw new Error(`Missing food ${id}`);
+  return found;
+};
+
+test('assembles balanced plate with protein, sides, salad, and at most one beverage under target', () => {
+  const available = [
+    byId('peito_frango_assado'),
+    byId('arroz_branco'),
+    byId('feijao'),
+    byId('salada_crua'),
+    byId('cafe_com_leite'),
+    byId('coca_cola_zero'),
+  ];
+  const plate = assembleMealPlate(available, 550, 0);
+  const totals = computePlateTotals(plate);
+
+  assert.ok(plate.length >= 3, 'Includes multiple food groups');
+  const drinks = plate.filter((i) => i.group === 'bebidas');
+  assert.equal(drinks.length, 1, 'Picks exactly one beverage from checked options');
+  assert.ok(totals.totalKcal <= 550, `Expected <= 550 kcal, got ${totals.totalKcal}`);
+  for (const item of plate) {
+    assert.equal((item.quantity * 2) % 1, 0, 'Quantities are always multiples of 0.5');
+  }
+});
+
+test('complete dish enters as main dish without mixing extra rice/pasta', () => {
+  const available = [
+    byId('risoto_de_camarao'),
+    byId('arroz_branco'),
+    byId('salada_crua'),
+    byId('coca_cola_zero'),
+  ];
+  const plate = assembleMealPlate(available, 500, 0);
+  assert.ok(plate.some((i) => i.foodId === 'risoto_de_camarao'));
+  assert.ok(!plate.some((i) => i.foodId === 'arroz_branco'));
+});
+
+test('adjustPlateItemQuantity supports 0.5 and 1.0 increments and removes item at zero', () => {
+  let plate = addManualFoodsToPlate([], [byId('banana'), byId('pao_de_forma')]);
+  assert.equal(plate[0].quantity, 1);
+
+  plate = adjustPlateItemQuantity(plate, plate[0].id, 0.5);
+  assert.equal(plate[0].quantity, 1.5);
+
+  plate = adjustPlateItemQuantity(plate, plate[0].id, -1);
+  assert.equal(plate[0].quantity, 0.5);
+
+  plate = adjustPlateItemQuantity(plate, plate[0].id, -0.5);
+  assert.equal(plate.length, 1, 'Item removed when quantity reaches 0');
+  assert.equal(plate[0].foodId, 'pao_de_forma');
+});
+
+test('free foods add calories without polluting macro grams', () => {
+  let plate = addManualFoodsToPlate([], [byId('ovo_cozido')]);
+  const before = computePlateTotals(plate);
+
+  plate = addFreeFoodToPlate(plate, 'Brigadeiro da festa', 140);
+  const after = computePlateTotals(plate);
+
+  assert.equal(after.totalKcal, before.totalKcal + 140);
+  assert.equal(after.proteinG, before.proteinG);
+  assert.equal(after.carbsG, before.carbsG);
+  assert.equal(after.fatG, before.fatG);
+  assert.equal(after.freeKcal, 140);
+});
+
+test('legacy meals without item list convert into a single free item when edited', () => {
+  const legacyMeal: MealLog = {
+    id: 99,
+    date: '2026-11-28',
+    mealType: 'jantar',
+    label: 'Jantar',
+    totalKcal: 480,
+    proteinG: 0,
+    carbsG: 0,
+    fatG: 0,
+    items: [],
+    createdAt: '',
+    updatedAt: '',
+  };
+  const items = normalizeLegacyMealItems(legacyMeal);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].isFree, true);
+  assert.equal(items[0].kcalPerUnit, 480);
+});
+
+test('includes Peixe frito, Feijão com calabresa e paio, and Açúcar in household measures', () => {
+  const peixeFrito = byId('peixe_frito');
+  const feijaoCalabresa = byId('feijao_com_calabresa_e_paio');
+  const acucar = byId('acucar');
+
+  assert.equal(peixeFrito.unitSingular, 'porção');
+  assert.equal(feijaoCalabresa.unitSingular, 'concha');
+  assert.equal(acucar.unitSingular, 'colher de chá');
+
+  const lunchPlate = assembleMealPlate(
+    [peixeFrito, byId('arroz_branco'), feijaoCalabresa, byId('salada_crua')],
+    650,
+    0
+  );
+  assert.ok(lunchPlate.some((i) => i.foodId === 'peixe_frito'));
+  assert.ok(lunchPlate.some((i) => i.foodId === 'feijao_com_calabresa_e_paio'));
+
+  const teaPlate = assembleMealPlate(
+    [byId('cha'), acucar, byId('pao_de_forma')],
+    300,
+    0
+  );
+  assert.ok(teaPlate.some((i) => i.foodId === 'acucar'));
+});
+

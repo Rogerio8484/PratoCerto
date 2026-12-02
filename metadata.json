@@ -1,0 +1,6 @@
+{
+  "name": "PratoCerto — Planejador de Emagrecimento",
+  "description": "Aplicativo para auxiliar no emagrecimento com montagem automática de pratos em medidas caseiras, controle de calorias e macros, curva de peso e banco SQLite local.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
