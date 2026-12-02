@@ -2,7 +2,6 @@ import express from 'express';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { BASE_FOODS, MEAL_TYPE_META, TACO_REFERENCE_CATALOG } from './src/data/foods.ts';
 import {
   buildCsvBackup,
@@ -30,7 +29,10 @@ import type {
 } from './src/types.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD =
+  process.env.NODE_ENV === 'production' ||
+  (Boolean(process.argv[1]?.endsWith('server.js')) &&
+    fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html')));
 
 // Initialize local SQLite database
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -1074,6 +1076,7 @@ async function startServer() {
   });
 
   if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
