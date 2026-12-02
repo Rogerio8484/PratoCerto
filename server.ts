@@ -31,8 +31,7 @@ import type {
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
-  (Boolean(process.argv[1]?.endsWith('server.js')) &&
-    fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html')));
+  Boolean(process.argv[1]?.endsWith('server.js'));
 
 // Initialize local SQLite database
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -1075,6 +1074,9 @@ async function startServer() {
     }
   });
 
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const distIndex = path.join(distDir, 'index.html');
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1083,10 +1085,14 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    if (!fs.existsSync(distIndex)) {
+      console.log('dist/index.html não encontrado; compilando interface com Vite...');
+      const { build } = await import('vite');
+      await build();
+    }
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(distIndex);
     });
   }
 
