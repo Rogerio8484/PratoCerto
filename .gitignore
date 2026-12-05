@@ -1,11 +1,11 @@
 node_modules/
-build/
-dist/
-data/
+/build/
+/dist/
+/data/
 *.db
 *.db-shm
 *.db-wal
-coverage/
+/coverage/
 .playwright-cli/
 .DS_Store
 *.log
