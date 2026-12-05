@@ -1,30 +1,18 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+'use strict';
 
-const rootDir = process.cwd();
-const distDir = path.join(rootDir, 'dist');
-const distIndex = path.join(distDir, 'index.html');
-const serverBundle = path.join(distDir, 'server.mjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execSync } = require('node:child_process');
 
-if (!fs.existsSync(distIndex)) {
-  console.log('Compilando interface React com Vite...');
-  const { build: viteBuild } = await import('vite');
-  await viteBuild();
-}
-
-if (!fs.existsSync(serverBundle)) {
-  console.log('Compilando servidor Express...');
-  const esbuild = await import('esbuild');
-  await esbuild.build({
-    entryPoints: [path.join(rootDir, 'server.ts')],
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    packages: 'external',
-    outfile: serverBundle,
-  });
-}
+const rootDir = __dirname;
+const distIndex = path.join(rootDir, 'dist', 'index.html');
+const serverBundle = path.join(rootDir, 'dist', 'server.cjs');
 
 process.env.NODE_ENV = process.env.NODE_ENV || 'production';
-await import(pathToFileURL(serverBundle).href);
+
+if (!fs.existsSync(distIndex) || !fs.existsSync(serverBundle)) {
+  console.log('Artefatos de produção ausentes; executando npm run build...');
+  execSync('npm run build', { cwd: rootDir, stdio: 'inherit' });
+}
+
+module.exports = require(serverBundle);

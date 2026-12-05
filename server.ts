@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { BASE_FOODS, MEAL_TYPE_META, TACO_REFERENCE_CATALOG } from './src/data/foods.ts';
@@ -40,6 +41,13 @@ interface SqliteDatabaseLike {
   prepare: (sql: string) => SqliteStatementLike;
 }
 
+const RUNTIME_DIR = typeof __dirname === 'string' ? __dirname : process.cwd();
+const APP_ROOT =
+  path.basename(RUNTIME_DIR) === 'dist' ? path.resolve(RUNTIME_DIR, '..') : RUNTIME_DIR;
+const nodeRequire = createRequire(
+  typeof __filename === 'string' ? __filename : path.join(APP_ROOT, 'server.ts')
+);
+
 const rawPort = process.env.PORT;
 const PORT: number | string = rawPort
   ? /^\d+$/.test(rawPort)
@@ -49,18 +57,19 @@ const PORT: number | string = rawPort
 
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
+  (typeof __filename === 'string' && __filename.endsWith('.cjs')) ||
   Boolean(process.argv[1]?.endsWith('server.js')) ||
+  Boolean(process.argv[1]?.endsWith('server.cjs')) ||
   Boolean(process.argv[1]?.endsWith('server.mjs'));
 
 function resolveWritableDataDir(): string {
   const envDataDir = process.env.DATA_DIR?.trim();
-  const cwd = process.cwd();
-  const isEphemeralHostingerRelease = cwd.includes(`${path.sep}hbuilds${path.sep}`);
+  const isEphemeralHostingerRelease = APP_ROOT.includes(`${path.sep}hbuilds${path.sep}`);
   const candidates = [
     ...(envDataDir ? [path.resolve(envDataDir)] : []),
     ...(isEphemeralHostingerRelease
-      ? [path.join(os.homedir(), '.pratocerto-data'), path.resolve(cwd, 'data')]
-      : [path.resolve(cwd, 'data'), path.join(os.homedir(), '.pratocerto-data')]),
+      ? [path.join(os.homedir(), '.pratocerto-data'), path.resolve(APP_ROOT, 'data')]
+      : [path.resolve(APP_ROOT, 'data'), path.join(os.homedir(), '.pratocerto-data')]),
     path.join(os.tmpdir(), 'pratocerto-data'),
   ];
   for (const dir of candidates) {
@@ -77,23 +86,35 @@ function resolveWritableDataDir(): string {
   return os.tmpdir();
 }
 
-async function openSqliteDatabase(dbPath: string): Promise<{ db: SqliteDatabaseLike; engine: string }> {
+function openSqliteDatabaseSync(dbPath: string): { db: SqliteDatabaseLike; engine: string } {
   try {
-    const mod = await import('better-sqlite3');
-    const BetterSqlite = mod.default;
+    const BetterSqlite = nodeRequire('better-sqlite3');
     const instance = new BetterSqlite(dbPath) as unknown as SqliteDatabaseLike;
     return { db: instance, engine: 'better-sqlite3' };
   } catch (err) {
     console.warn('better-sqlite3 indisponível neste ambiente, usando node:sqlite nativo:', err);
-    const { DatabaseSync } = await import('node:sqlite');
-    const instance = new DatabaseSync(dbPath) as unknown as SqliteDatabaseLike;
+    const { DatabaseSync } = nodeRequire('node:sqlite') as {
+      DatabaseSync: new (location: string) => SqliteDatabaseLike;
+    };
+    const instance = new DatabaseSync(dbPath);
     return { db: instance, engine: 'node:sqlite' };
   }
 }
 
+function resolveDistDir(): string {
+  if (fs.existsSync(path.join(RUNTIME_DIR, 'index.html'))) {
+    return RUNTIME_DIR;
+  }
+  const appDist = path.join(APP_ROOT, 'dist');
+  if (fs.existsSync(path.join(appDist, 'index.html'))) {
+    return appDist;
+  }
+  return path.resolve(process.cwd(), 'dist');
+}
+
 const DATA_DIR = resolveWritableDataDir();
 const DB_PATH = path.join(DATA_DIR, 'pratocerto.db');
-const { db, engine: SQLITE_ENGINE } = await openSqliteDatabase(DB_PATH);
+const { db, engine: SQLITE_ENGINE } = openSqliteDatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
 db.exec(`
@@ -445,7 +466,7 @@ function syncLatestWeightToProfile() {
   }
 }
 
-async function startServer() {
+function createApp() {
   const app = express();
   app.use(express.json({ limit: '512kb' }));
 
@@ -1145,40 +1166,43 @@ async function startServer() {
     res.json({ ok: true, engine: SQLITE_ENGINE });
   });
 
-  const distDir = path.resolve(process.cwd(), 'dist');
-  const distIndex = path.join(distDir, 'index.html');
+  return app;
+}
 
-  if (!IS_PROD) {
+const app = createApp();
+
+if (IS_PROD) {
+  const distDir = resolveDistDir();
+  const distIndex = path.join(distDir, 'index.html');
+  app.use(express.static(distDir));
+  app.get('*', (_req, res) => {
+    res.sendFile(distIndex);
+  });
+
+  app.listen(PORT, () => {
+    console.log(`PratoCerto rodando na porta ${PORT} (SQLite: ${SQLITE_ENGINE})`);
+  });
+} else {
+  (async () => {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    if (!fs.existsSync(distIndex)) {
-      console.log('dist/index.html não encontrado; compilando interface com Vite...');
-      const { build } = await import('vite');
-      await build();
+    if (typeof PORT === 'number') {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`PratoCerto rodando em http://localhost:${PORT} (SQLite: ${SQLITE_ENGINE})`);
+      });
+    } else {
+      app.listen(PORT, () => {
+        console.log(`PratoCerto rodando no socket ${PORT} (SQLite: ${SQLITE_ENGINE})`);
+      });
     }
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(distIndex);
-    });
-  }
-
-  if (typeof PORT === 'number') {
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`PratoCerto rodando em http://localhost:${PORT} (SQLite: ${SQLITE_ENGINE})`);
-    });
-  } else {
-    app.listen(PORT, () => {
-      console.log(`PratoCerto rodando no socket ${PORT} (SQLite: ${SQLITE_ENGINE})`);
-    });
-  }
+  })().catch((err) => {
+    console.error('Erro fatal ao iniciar PratoCerto:', err);
+    process.exit(1);
+  });
 }
 
-startServer().catch((err) => {
-  console.error('Erro fatal ao iniciar PratoCerto:', err);
-  process.exit(1);
-});
+export default app;
