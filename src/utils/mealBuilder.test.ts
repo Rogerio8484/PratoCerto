@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BASE_FOODS } from '../data/foods';
+import { BASE_FOODS, formatQuantityLabel } from '../data/foods';
 import {
   addFreeFoodToPlate,
   addManualFoodsToPlate,
   adjustPlateItemQuantity,
   assembleMealPlate,
+  assemblePlateWithAllSelected,
   computePlateTotals,
   normalizeLegacyMealItems,
 } from './mealBuilder';
@@ -122,5 +123,59 @@ test('includes Peixe frito, Feijão com calabresa e paio, and Açúcar in househ
     0
   );
   assert.ok(teaPlate.some((i) => i.foodId === 'acucar'));
+});
+
+test('includes potatoes in grams and Pão francês (sem manteiga) with gram adjustments', () => {
+  const batataFrita = byId('batata_frita');
+  const batataAssada = byId('batata_assada');
+  const batataCozida = byId('batata_cozida');
+  const paoSemManteiga = byId('pao_frances_sem_manteiga');
+
+  assert.equal(batataFrita.unitSingular, 'g');
+  assert.equal(batataAssada.unitSingular, 'g');
+  assert.equal(batataCozida.unitSingular, 'g');
+  assert.equal(paoSemManteiga.unitSingular, 'unidade');
+  assert.equal(paoSemManteiga.kcalPerUnit, 150);
+
+  let plate = addManualFoodsToPlate([], [batataFrita, paoSemManteiga]);
+  assert.equal(plate[0].quantity, 100);
+  assert.equal(formatQuantityLabel(plate[0].quantity, plate[0].unitSingular, plate[0].unitPlural), '100 g');
+  assert.equal(computePlateTotals([plate[0]]).totalKcal, 267);
+
+  plate = adjustPlateItemQuantity(plate, plate[0].id, 50);
+  assert.equal(plate[0].quantity, 150);
+
+  plate = adjustPlateItemQuantity(plate, plate[0].id, -10);
+  assert.equal(plate[0].quantity, 140);
+
+  plate = adjustPlateItemQuantity(plate, plate[0].id, -140);
+  assert.equal(plate.length, 1, 'Gram item is removed when reaching 0 g');
+  assert.equal(plate[0].foodId, 'pao_frances_sem_manteiga');
+});
+
+test('assemblePlateWithAllSelected includes every chosen food without dropping any item', () => {
+  const chosen = [
+    byId('bife_de_file'),
+    byId('arroz_branco'),
+    byId('feijao'),
+    byId('batata_assada'),
+    byId('salada_crua'),
+    byId('maca'),
+  ];
+  const plate = assemblePlateWithAllSelected(chosen, 650);
+  assert.equal(plate.length, chosen.length, 'All 6 selected foods must appear on the plate');
+  for (const food of chosen) {
+    assert.ok(
+      plate.some((item) => item.foodId === food.id),
+      `Expected ${food.name} to be present on the plate`
+    );
+  }
+  const potato = plate.find((item) => item.foodId === 'batata_assada')!;
+  assert.ok(potato.quantity >= 50, 'Gram potato has valid gram quantity');
+
+  const leitePo = byId('leite_em_po_200ml');
+  assert.equal(leitePo.group, 'bebidas');
+  assert.equal(leitePo.unitSingular, 'copo');
+  assert.equal(leitePo.kcalPerUnit, 130);
 });
 

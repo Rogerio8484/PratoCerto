@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  ExternalLink,
+  ListChecks,
   Plus,
   RefreshCw,
   Search,
@@ -10,12 +12,13 @@ import {
   Utensils,
 } from 'lucide-react';
 import type { FoodItem, MealLog, MealType, PlateItem } from '../types';
-import { FOOD_GROUPS, formatQuantityLabel, MEAL_TYPE_META } from '../data/foods';
+import { FOOD_GROUPS, formatQuantityLabel, isGramUnit, MEAL_TYPE_META } from '../data/foods';
 import {
   addFreeFoodToPlate,
   addManualFoodsToPlate,
   adjustPlateItemQuantity,
   assembleMealPlate,
+  assemblePlateWithAllSelected,
   computePlateTotals,
   normalizeLegacyMealItems,
 } from '../utils/mealBuilder';
@@ -130,6 +133,17 @@ export function MealBuilderView({
     setPlate([...assembled, ...existingFreeItems]);
   }
 
+  function handleBuildAllSelectedPlate() {
+    setSaveError(null);
+    if (selectedFoods.length === 0) {
+      setSaveError('Marque ao menos um alimento disponível para montar o prato.');
+      return;
+    }
+    const assembledAll = assemblePlateWithAllSelected(selectedFoods, mealTargetKcal);
+    const existingFreeItems = plate.filter((item) => item.isFree);
+    setPlate([...assembledAll, ...existingFreeItems]);
+  }
+
   function handleAddManualOffPlan() {
     setSaveError(null);
     if (selectedFoods.length === 0) {
@@ -180,6 +194,24 @@ export function MealBuilderView({
     if (!editingMeal || !onDelete) return;
     await onDelete(editingMeal.id);
   }
+
+  const plateFoodIds = useMemo(
+    () => new Set(plate.map((item) => item.foodId).filter(Boolean)),
+    [plate]
+  );
+
+  const missingSelectedCount = useMemo(
+    () => selectedFoods.filter((food) => !plateFoodIds.has(food.id)).length,
+    [selectedFoods, plateFoodIds]
+  );
+
+  const webSearchTerm = freeName.trim() || filterText.trim();
+  const fatSecretUrl = webSearchTerm
+    ? `https://www.fatsecret.com.br/calorias-nutri%C3%A7%C3%A3o/search?q=${encodeURIComponent(webSearchTerm)}`
+    : 'https://www.fatsecret.com.br/calorias-nutri%C3%A7%C3%A3o/';
+  const vitatUrl = webSearchTerm
+    ? `https://vitat.com.br/alimentacao/busca-de-alimentos/?q=${encodeURIComponent(webSearchTerm)}`
+    : 'https://vitat.com.br/alimentacao/busca-de-alimentos';
 
   const title = isEditing
     ? `Editar ${editingMeal!.label}`
@@ -308,8 +340,19 @@ export function MealBuilderView({
                   </button>
                   <button
                     type="button"
+                    onClick={handleBuildAllSelectedPlate}
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#14532D] bg-[#F2F7F3] text-[#14532D] text-sm font-semibold hover:bg-[#E4EFE7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                  >
+                    <ListChecks className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      Prato com todos os escolhidos
+                      {selectedFoodIds.length > 0 ? ` (${selectedFoodIds.length})` : ''}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleBuildOrVaryPlate(true)}
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#14532D] bg-white text-[#14532D] text-sm font-semibold hover:bg-[#F2F7F3] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4DDD7] bg-white text-[#1F2D24] text-sm font-semibold hover:bg-[#F7F9F7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
                   >
                     <RefreshCw className="w-4 h-4" aria-hidden="true" />
                     <span>Variar o prato</span>
@@ -329,6 +372,13 @@ export function MealBuilderView({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {group.foods.map((food) => {
                       const checked = selectedFoodIds.includes(food.id);
+                      const isGrams = isGramUnit(food.unitSingular);
+                      const referenceLabel = isGrams
+                        ? '100 g'
+                        : `1 ${food.unitSingular}${food.unitHint ? ` (${food.unitHint})` : ''}`;
+                      const referenceKcal = isGrams
+                        ? Math.round(food.kcalPerUnit * 100)
+                        : food.kcalPerUnit;
                       return (
                         <button
                           key={food.id}
@@ -358,9 +408,8 @@ export function MealBuilderView({
                                 {food.name}
                               </p>
                               <p className="text-[11px] text-[#526056] truncate">
-                                1 {food.unitSingular}
-                                {food.unitHint ? ` (${food.unitHint})` : ''} ·{' '}
-                                <span className="font-mono tabular-nums">{food.kcalPerUnit} kcal</span>
+                                {referenceLabel} ·{' '}
+                                <span className="font-mono tabular-nums">{referenceKcal} kcal</span>
                               </p>
                             </div>
                           </div>
@@ -425,13 +474,45 @@ export function MealBuilderView({
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="min-h-[44px] px-5 py-2.5 rounded-xl border border-[#1F2D24] bg-white text-[#1F2D24] text-sm font-semibold hover:bg-[#F7F9F7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>Lançar alimento livre</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl border border-[#1F2D24] bg-white text-[#1F2D24] text-sm font-semibold hover:bg-[#F7F9F7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>Lançar alimento livre</span>
+              </button>
+            </div>
+
+            {/* Direct web lookup for calories and nutrients (zero API) */}
+            <div className="pt-4 border-t border-[#EEF2EF] space-y-2.5">
+              <p className="text-xs font-medium text-[#526056]">
+                Pesquisar calorias e nutrientes na web (sem API)
+                {webSearchTerm ? ` para "${webSearchTerm}"` : ''}:
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={fatSecretUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DDD7] bg-[#F7F9F7] text-xs font-semibold text-[#14532D] hover:bg-[#EAF3ED] hover:border-[#14532D]/40 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pesquisar no FatSecret</span>
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+                <a
+                  href={vitatUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DDD7] bg-[#F7F9F7] text-xs font-semibold text-[#14532D] hover:bg-[#EAF3ED] hover:border-[#14532D]/40 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pesquisar no Vitat</span>
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
           </form>
         </div>
 
@@ -444,13 +525,33 @@ export function MealBuilderView({
                   Prato montado
                 </h2>
                 <p className="text-xs text-[#526056]">
-                  Ajuste cada item por 0,5 ou 1. Chegando a zero, o item sai do prato.
+                  Ajuste cada item com os botões abaixo. Chegando a zero, o item sai do prato.
                 </p>
               </div>
               <span className="font-mono tabular-nums text-base font-semibold text-[#14532D] whitespace-nowrap shrink-0">
                 {plateTotals.totalKcal} kcal
               </span>
             </div>
+
+            {!isOffPlan && plate.length > 0 && selectedFoods.length > 0 && (
+              <div className="rounded-xl bg-[#F2F7F3] border border-[#D4E4D8] p-3 space-y-2 shrink-0">
+                <p className="text-xs text-[#1F2D24]">
+                  {missingSelectedCount > 0
+                    ? `A sugestão automática exibiu ${selectedFoods.length - missingSelectedCount} de ${selectedFoods.length} alimentos marcados.`
+                    : `Todos os ${selectedFoods.length} alimentos escolhidos estão no prato pré-montado.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleBuildAllSelectedPlate}
+                  className="w-full min-h-[40px] px-3.5 py-2 rounded-lg bg-white border border-[#14532D] text-[#14532D] text-xs font-semibold hover:bg-[#E4EFE7] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <ListChecks className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Prato pré-montado com todos ({selectedFoods.length})
+                  </span>
+                </button>
+              </div>
+            )}
 
             {plate.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[#D4DDD7] bg-[#F7F9F7] px-4 py-8 text-center space-y-1.5">
@@ -460,7 +561,7 @@ export function MealBuilderView({
                 <p className="text-xs text-[#526056]">
                   {isOffPlan
                     ? 'Marque os alimentos consumidos e clique em "Adicionar ao prato", ou lance um Alimento livre.'
-                    : 'Marque o que está disponível ao lado e toque em "Montar prato", ou adicione um Alimento livre.'}
+                    : 'Marque o que está disponível ao lado e toque em "Montar prato" ou "Prato com todos os escolhidos".'}
                 </p>
               </div>
             ) : (
@@ -470,6 +571,9 @@ export function MealBuilderView({
               >
                 {plate.map((item) => {
                   const itemKcal = Math.round(item.kcalPerUnit * item.quantity);
+                  const isGrams = isGramUnit(item.unitSingular);
+                  const bigStep = isGrams ? 50 : 1;
+                  const smallStep = isGrams ? 10 : 0.5;
                   return (
                     <div key={item.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
@@ -489,49 +593,67 @@ export function MealBuilderView({
                         </span>
                       </div>
 
-                      {/* Manual quantity controls: -1, -0,5, +0,5, +1 */}
+                      {/* Manual quantity controls: -1/-0,5/+0,5/+1 or -50g/-10g/+10g/+50g */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleAdjustQty(item.id, -1)}
-                            aria-label={`Diminuir 1 de ${item.name}`}
+                            onClick={() => handleAdjustQty(item.id, -bigStep)}
+                            aria-label={
+                              isGrams
+                                ? `Diminuir 50 g de ${item.name}`
+                                : `Diminuir 1 de ${item.name}`
+                            }
                             className="min-h-[40px] min-w-[44px] px-2.5 rounded-lg border border-[#D4DDD7] bg-white text-xs font-mono font-semibold text-[#1F2D24] hover:bg-[#F7F9F7] active:scale-95 transition-all"
                           >
-                            −1
+                            {isGrams ? '−50g' : '−1'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleAdjustQty(item.id, -0.5)}
-                            aria-label={`Diminuir 0,5 de ${item.name}`}
+                            onClick={() => handleAdjustQty(item.id, -smallStep)}
+                            aria-label={
+                              isGrams
+                                ? `Diminuir 10 g de ${item.name}`
+                                : `Diminuir 0,5 de ${item.name}`
+                            }
                             className="min-h-[40px] min-w-[48px] px-2.5 rounded-lg border border-[#D4DDD7] bg-white text-xs font-mono font-semibold text-[#1F2D24] hover:bg-[#F7F9F7] active:scale-95 transition-all"
                           >
-                            −0,5
+                            {isGrams ? '−10g' : '−0,5'}
                           </button>
                         </div>
 
                         <span className="font-mono tabular-nums text-sm font-semibold text-[#141E18]">
-                          {Number.isInteger(item.quantity)
-                            ? item.quantity
-                            : item.quantity.toFixed(1).replace('.', ',')}
+                          {isGrams
+                            ? `${Math.round(item.quantity)} g`
+                            : Number.isInteger(item.quantity)
+                              ? item.quantity
+                              : item.quantity.toFixed(1).replace('.', ',')}
                         </span>
 
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleAdjustQty(item.id, 0.5)}
-                            aria-label={`Aumentar 0,5 de ${item.name}`}
+                            onClick={() => handleAdjustQty(item.id, smallStep)}
+                            aria-label={
+                              isGrams
+                                ? `Aumentar 10 g de ${item.name}`
+                                : `Aumentar 0,5 de ${item.name}`
+                            }
                             className="min-h-[40px] min-w-[48px] px-2.5 rounded-lg border border-[#D4DDD7] bg-white text-xs font-mono font-semibold text-[#14532D] hover:bg-[#F2F7F3] active:scale-95 transition-all"
                           >
-                            +0,5
+                            {isGrams ? '+10g' : '+0,5'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleAdjustQty(item.id, 1)}
-                            aria-label={`Aumentar 1 de ${item.name}`}
+                            onClick={() => handleAdjustQty(item.id, bigStep)}
+                            aria-label={
+                              isGrams
+                                ? `Aumentar 50 g de ${item.name}`
+                                : `Aumentar 1 de ${item.name}`
+                            }
                             className="min-h-[40px] min-w-[44px] px-2.5 rounded-lg border border-[#14532D] bg-[#F2F7F3] text-xs font-mono font-semibold text-[#14532D] hover:bg-[#E4EFE7] active:scale-95 transition-all"
                           >
-                            +1
+                            {isGrams ? '+50g' : '+1'}
                           </button>
                         </div>
                       </div>

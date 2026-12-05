@@ -121,9 +121,13 @@ export function FoodSearchView({
     setFeedback(`"${item.name}" foi salvo na sua lista de alimentos para montar pratos.`);
   }
 
-  const encodedQuery = encodeURIComponent(
-    query.trim() ? `${query.trim()} calorias porção` : 'tabela de calorias alimentos medidas caseiras'
-  );
+  const trimmedQuery = query.trim();
+  const fatSecretUrl = trimmedQuery
+    ? `https://www.fatsecret.com.br/calorias-nutri%C3%A7%C3%A3o/search?q=${encodeURIComponent(trimmedQuery)}`
+    : 'https://www.fatsecret.com.br/calorias-nutri%C3%A7%C3%A3o/';
+  const vitatUrl = trimmedQuery
+    ? `https://vitat.com.br/alimentacao/busca-de-alimentos/?q=${encodeURIComponent(trimmedQuery)}`
+    : 'https://vitat.com.br/alimentacao/busca-de-alimentos';
 
   return (
     <div className="space-y-8">
@@ -177,36 +181,34 @@ export function FoodSearchView({
           ))}
         </div>
 
-        {/* Direct web search links */}
-        <div className="pt-3 border-t border-[#EEF2EF] flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#526056]">
-          <span>Consultar diretamente na web:</span>
-          <a
-            href={`https://www.google.com/search?q=${encodedQuery}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-[#14532D] hover:underline whitespace-nowrap"
-          >
-            <span>Google Brasil</span>
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-          </a>
-          <a
-            href={`https://www.fatsecret.com.br/calorias-nutri%C3%A7%C3%A3o/search?q=${encodeURIComponent(query.trim() || 'arroz')}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-[#14532D] hover:underline whitespace-nowrap"
-          >
-            <span>FatSecret Brasil</span>
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-          </a>
-          <a
-            href={`https://br.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(query.trim() || 'biscoito')}&search_simple=1&action=process`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-[#14532D] hover:underline whitespace-nowrap"
-          >
-            <span>Open Food Facts Brasil</span>
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-          </a>
+        {/* Direct web search buttons (no API) */}
+        <div className="pt-4 border-t border-[#EEF2EF] space-y-2.5">
+          <p className="text-xs font-medium text-[#526056]">
+            Pesquisar alimentos, calorias e nutrientes direto na web (sem API)
+            {trimmedQuery ? ` para "${trimmedQuery}"` : ''}:
+          </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href={fatSecretUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-[#14532D] bg-[#F2F7F3] text-xs font-semibold text-[#14532D] hover:bg-[#E4EFE7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <Search className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Pesquisar no FatSecret</span>
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            </a>
+            <a
+              href={vitatUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-[#14532D] bg-[#F2F7F3] text-xs font-semibold text-[#14532D] hover:bg-[#E4EFE7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <Search className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Pesquisar no Vitat</span>
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            </a>
+          </div>
         </div>
       </section>
 
@@ -256,7 +258,7 @@ export function FoodSearchView({
               Nenhum resultado encontrado para "{query}".
             </p>
             <p className="text-xs text-[#526056]">
-              Use os links acima (Google ou FatSecret Brasil) para consultar as calorias e lance o alimento pelo card "Alimento livre" na tela de montar prato.
+              Use os botões acima (FatSecret ou Vitat) para consultar calorias e nutrientes direto na web e lance o alimento pelo card "Alimento livre" na tela de montar prato.
             </p>
           </div>
         ) : (

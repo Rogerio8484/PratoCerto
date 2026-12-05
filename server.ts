@@ -369,11 +369,22 @@ function sanitizePlateItems(rawItems: unknown): PlateItem[] | null {
     const carbsPerUnit = Number(obj.carbsPerUnit ?? 0);
     const fatPerUnit = Number(obj.fatPerUnit ?? 0);
 
+    const unitSingular =
+      typeof obj.unitSingular === 'string' && obj.unitSingular.trim()
+        ? obj.unitSingular.trim().slice(0, 40)
+        : 'porção';
+    const unitPlural =
+      typeof obj.unitPlural === 'string' && obj.unitPlural.trim()
+        ? obj.unitPlural.trim().slice(0, 40)
+        : 'porções';
+    const isGramItem = unitSingular === 'g';
+    const maxQty = isGramItem ? 2000 : 50;
+
     if (
       !name ||
       !Number.isFinite(quantity) ||
       quantity <= 0 ||
-      quantity > 50 ||
+      quantity > maxQty ||
       !Number.isFinite(kcalPerUnit) ||
       kcalPerUnit < 0 ||
       kcalPerUnit > 6000
@@ -389,19 +400,19 @@ function sanitizePlateItems(rawItems: unknown): PlateItem[] | null {
       group: VALID_GROUPS.has(obj.group as FoodGroupId)
         ? (obj.group as FoodGroupId)
         : undefined,
-      unitSingular:
-        typeof obj.unitSingular === 'string' && obj.unitSingular.trim()
-          ? obj.unitSingular.trim().slice(0, 40)
-          : 'porção',
-      unitPlural:
-        typeof obj.unitPlural === 'string' && obj.unitPlural.trim()
-          ? obj.unitPlural.trim().slice(0, 40)
-          : 'porções',
-      quantity: Math.round(quantity * 2) / 2,
-      kcalPerUnit: Math.round(kcalPerUnit),
-      proteinPerUnit: isFree ? 0 : Math.max(0, Number(proteinPerUnit.toFixed(1))),
-      carbsPerUnit: isFree ? 0 : Math.max(0, Number(carbsPerUnit.toFixed(1))),
-      fatPerUnit: isFree ? 0 : Math.max(0, Number(fatPerUnit.toFixed(1))),
+      unitSingular,
+      unitPlural,
+      quantity: isGramItem ? Math.round(quantity) : Math.round(quantity * 2) / 2,
+      kcalPerUnit: isGramItem ? Number(kcalPerUnit.toFixed(3)) : Math.round(kcalPerUnit),
+      proteinPerUnit: isFree
+        ? 0
+        : Math.max(0, Number(proteinPerUnit.toFixed(isGramItem ? 4 : 1))),
+      carbsPerUnit: isFree
+        ? 0
+        : Math.max(0, Number(carbsPerUnit.toFixed(isGramItem ? 4 : 1))),
+      fatPerUnit: isFree
+        ? 0
+        : Math.max(0, Number(fatPerUnit.toFixed(isGramItem ? 4 : 1))),
       isFree,
     });
   }
@@ -994,16 +1005,19 @@ async function startServer() {
     // 1. Search built-in BASE_FOODS + TACO Brasil reference table
     for (const f of BASE_FOODS) {
       if (normalizeSearchText(f.name).includes(normQuery)) {
+        const isGrams = f.unitSingular === 'g';
         localMatches.push({
           id: `base_${f.id}`,
           name: f.name,
-          portionLabel: `1 ${f.unitSingular}${f.unitHint ? ` (${f.unitHint})` : ''}`,
-          unitSingular: f.unitSingular,
-          unitPlural: f.unitPlural,
-          kcal: f.kcalPerUnit,
-          proteinG: f.proteinPerUnit,
-          carbsG: f.carbsPerUnit,
-          fatG: f.fatPerUnit,
+          portionLabel: isGrams
+            ? '100 g'
+            : `1 ${f.unitSingular}${f.unitHint ? ` (${f.unitHint})` : ''}`,
+          unitSingular: isGrams ? 'porção (100 g)' : f.unitSingular,
+          unitPlural: isGrams ? 'porções (100 g)' : f.unitPlural,
+          kcal: isGrams ? Math.round(f.kcalPerUnit * 100) : f.kcalPerUnit,
+          proteinG: isGrams ? Number((f.proteinPerUnit * 100).toFixed(1)) : f.proteinPerUnit,
+          carbsG: isGrams ? Number((f.carbsPerUnit * 100).toFixed(1)) : f.carbsPerUnit,
+          fatG: isGrams ? Number((f.fatPerUnit * 100).toFixed(1)) : f.fatPerUnit,
           source: 'TACO Brasil',
           group: f.group,
         });
