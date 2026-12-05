@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,9 +53,14 @@ const IS_PROD =
   Boolean(process.argv[1]?.endsWith('server.mjs'));
 
 function resolveWritableDataDir(): string {
+  const envDataDir = process.env.DATA_DIR?.trim();
+  const cwd = process.cwd();
+  const isEphemeralHostingerRelease = cwd.includes(`${path.sep}hbuilds${path.sep}`);
   const candidates = [
-    path.resolve(process.cwd(), 'data'),
-    path.join(os.homedir(), '.pratocerto-data'),
+    ...(envDataDir ? [path.resolve(envDataDir)] : []),
+    ...(isEphemeralHostingerRelease
+      ? [path.join(os.homedir(), '.pratocerto-data'), path.resolve(cwd, 'data')]
+      : [path.resolve(cwd, 'data'), path.join(os.homedir(), '.pratocerto-data')]),
     path.join(os.tmpdir(), 'pratocerto-data'),
   ];
   for (const dir of candidates) {
