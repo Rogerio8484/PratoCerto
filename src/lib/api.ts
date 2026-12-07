@@ -73,6 +73,11 @@ export const api = {
       method: 'POST',
     }),
 
+  reopenDay: (date: string) =>
+    requestJson<AppStatePayload>(`/api/days/${encodeURIComponent(date)}/reopen`, {
+      method: 'POST',
+    }),
+
   addWeight: (payload: { date: string; weightKg: number; note?: string }) =>
     requestJson<AppStatePayload>('/api/weights', {
       method: 'POST',

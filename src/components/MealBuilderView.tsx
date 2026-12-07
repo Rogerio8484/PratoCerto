@@ -6,7 +6,6 @@ import {
   ExternalLink,
   ListChecks,
   Plus,
-  RefreshCw,
   Search,
   Trash2,
   Utensils,
@@ -64,7 +63,6 @@ export function MealBuilderView({
   const [selectedFoodIds, setSelectedFoodIds] = useState<string[]>(() =>
     initialPlate.map((i) => i.foodId).filter((id): id is string => Boolean(id))
   );
-  const [variationSeed, setVariationSeed] = useState(0);
   const [filterText, setFilterText] = useState('');
 
   // Free food ("Alimento livre") form state
@@ -119,15 +117,13 @@ export function MealBuilderView({
     );
   }
 
-  function handleBuildOrVaryPlate(vary: boolean) {
+  function handleBuildPlate() {
     setSaveError(null);
     if (selectedFoods.length === 0) {
       setSaveError('Marque ao menos um alimento disponível para montar o prato.');
       return;
     }
-    const nextSeed = vary ? variationSeed + 1 : 0;
-    setVariationSeed(nextSeed);
-    const assembled = assembleMealPlate(selectedFoods, mealTargetKcal, nextSeed);
+    const assembled = assembleMealPlate(selectedFoods, mealTargetKcal, 0);
     // Preserve any free foods the user already added to this plate
     const existingFreeItems = plate.filter((item) => item.isFree);
     setPlate([...assembled, ...existingFreeItems]);
@@ -323,7 +319,7 @@ export function MealBuilderView({
                 <button
                   type="button"
                   onClick={handleAddManualOffPlan}
-                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                  className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] hover:shadow-sm inline-flex items-center gap-2 whitespace-nowrap"
                 >
                   <Plus className="w-4 h-4" aria-hidden="true" />
                   <span>Adicionar ao prato</span>
@@ -332,8 +328,8 @@ export function MealBuilderView({
                 <>
                   <button
                     type="button"
-                    onClick={() => handleBuildOrVaryPlate(false)}
-                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                    onClick={handleBuildPlate}
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] hover:shadow-sm inline-flex items-center gap-2 whitespace-nowrap"
                   >
                     <Utensils className="w-4 h-4" aria-hidden="true" />
                     <span>Montar prato</span>
@@ -341,21 +337,13 @@ export function MealBuilderView({
                   <button
                     type="button"
                     onClick={handleBuildAllSelectedPlate}
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#14532D] bg-[#F2F7F3] text-[#14532D] text-sm font-semibold hover:bg-[#E4EFE7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl border-2 border-[#14532D] bg-[#F2F7F3] text-[#14532D] text-sm font-semibold hover:bg-[#DCECE0] hover:shadow-sm inline-flex items-center gap-2 whitespace-nowrap"
                   >
                     <ListChecks className="w-4 h-4" aria-hidden="true" />
                     <span>
-                      Prato com todos os escolhidos
+                      Os escolhidos
                       {selectedFoodIds.length > 0 ? ` (${selectedFoodIds.length})` : ''}
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleBuildOrVaryPlate(true)}
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4DDD7] bg-white text-[#1F2D24] text-sm font-semibold hover:bg-[#F7F9F7] transition-colors inline-flex items-center gap-2 whitespace-nowrap"
-                  >
-                    <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                    <span>Variar o prato</span>
                   </button>
                 </>
               )}
@@ -386,10 +374,10 @@ export function MealBuilderView({
                           role="checkbox"
                           aria-checked={checked}
                           onClick={() => toggleFoodSelection(food.id)}
-                          className={`min-h-[48px] text-left px-3.5 py-2.5 rounded-xl border transition-colors flex items-center justify-between gap-2.5 ${
+                          className={`min-h-[52px] text-left px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2.5 ${
                             checked
-                              ? 'border-[#14532D] bg-[#F1F7F3]'
-                              : 'border-[#E5EBE7] bg-white hover:border-[#C5D3C9]'
+                              ? 'border-[#14532D] bg-[#EBF5EE] hover:bg-[#DCECE0]'
+                              : 'border-[#E5EBE7] bg-white hover:bg-[#F4F8F5] hover:border-[#94B49F]'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
@@ -404,10 +392,10 @@ export function MealBuilderView({
                               {checked && <Check className="w-3.5 h-3.5" />}
                             </span>
                             <div className="min-w-0">
-                              <p className="text-sm font-medium text-[#141E18] truncate">
+                              <p className="text-sm font-semibold text-[#141E18] truncate">
                                 {food.name}
                               </p>
-                              <p className="text-[11px] text-[#526056] truncate">
+                              <p className="text-xs text-[#526056] truncate">
                                 {referenceLabel} ·{' '}
                                 <span className="font-mono tabular-nums">{referenceKcal} kcal</span>
                               </p>
@@ -517,14 +505,14 @@ export function MealBuilderView({
         </div>
 
         {/* Right: Current Plate + Quantity +/- 0.5 & 1 + Save Button below plate */}
-        <div className="lg:col-span-5 lg:sticky lg:top-20 space-y-4">
-          <div className="bg-white border border-[#E2E8E3] rounded-2xl p-5 sm:p-6 flex flex-col gap-4 lg:max-h-[calc(100vh-6rem)]">
+        <div className="lg:col-span-5 lg:sticky lg:top-6 space-y-4">
+          <div className="bg-white border border-[#E2E8E3] rounded-2xl p-5 sm:p-6 flex flex-col gap-4 lg:max-h-[calc(100vh-3rem)]">
             <div className="flex items-start justify-between gap-3 border-b border-[#EEF2EF] pb-3.5 shrink-0">
               <div>
                 <h2 className="font-display text-lg font-bold text-[#141E18]">
                   Prato montado
                 </h2>
-                <p className="text-xs text-[#526056]">
+                <p className="text-sm text-[#526056]">
                   Ajuste cada item com os botões abaixo. Chegando a zero, o item sai do prato.
                 </p>
               </div>
@@ -534,34 +522,32 @@ export function MealBuilderView({
             </div>
 
             {!isOffPlan && plate.length > 0 && selectedFoods.length > 0 && (
-              <div className="rounded-xl bg-[#F2F7F3] border border-[#D4E4D8] p-3 space-y-2 shrink-0">
-                <p className="text-xs text-[#1F2D24]">
+              <div className="rounded-xl bg-[#F2F7F3] border border-[#D4E4D8] p-3.5 space-y-2.5 shrink-0">
+                <p className="text-sm text-[#1F2D24]">
                   {missingSelectedCount > 0
-                    ? `A sugestão automática exibiu ${selectedFoods.length - missingSelectedCount} de ${selectedFoods.length} alimentos marcados.`
-                    : `Todos os ${selectedFoods.length} alimentos escolhidos estão no prato pré-montado.`}
+                    ? `A sugestão exibiu ${selectedFoods.length - missingSelectedCount} de ${selectedFoods.length} alimentos marcados.`
+                    : `Todos os ${selectedFoods.length} alimentos escolhidos estão no prato.`}
                 </p>
                 <button
                   type="button"
                   onClick={handleBuildAllSelectedPlate}
-                  className="w-full min-h-[40px] px-3.5 py-2 rounded-lg bg-white border border-[#14532D] text-[#14532D] text-xs font-semibold hover:bg-[#E4EFE7] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-white border border-[#14532D] text-[#14532D] text-sm font-semibold hover:bg-[#DCECE0] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <ListChecks className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    Prato pré-montado com todos ({selectedFoods.length})
-                  </span>
+                  <span>Os escolhidos ({selectedFoods.length})</span>
                 </button>
               </div>
             )}
 
             {plate.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[#D4DDD7] bg-[#F7F9F7] px-4 py-8 text-center space-y-1.5">
-                <p className="text-sm font-medium text-[#1F2D24]">
+                <p className="text-base font-medium text-[#1F2D24]">
                   Seu prato ainda está vazio
                 </p>
-                <p className="text-xs text-[#526056]">
+                <p className="text-sm text-[#526056]">
                   {isOffPlan
                     ? 'Marque os alimentos consumidos e clique em "Adicionar ao prato", ou lance um Alimento livre.'
-                    : 'Marque o que está disponível ao lado e toque em "Montar prato" ou "Prato com todos os escolhidos".'}
+                    : 'Marque o que está disponível ao lado e toque em "Montar prato" ou "Os escolhidos".'}
                 </p>
               </div>
             ) : (
@@ -667,26 +653,26 @@ export function MealBuilderView({
             <div className="pt-4 border-t border-[#EEF2EF] space-y-2">
               <div className="grid grid-cols-3 gap-2 text-center bg-[#F7F9F7] rounded-xl p-3">
                 <div>
-                  <p className="text-[11px] text-[#526056]">Proteínas</p>
+                  <p className="text-xs text-[#526056]">Proteínas</p>
                   <p className="font-mono tabular-nums text-sm font-semibold text-[#141E18]">
                     {plateTotals.proteinG} g
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-[#526056]">Carboidratos</p>
+                  <p className="text-xs text-[#526056]">Carboidratos</p>
                   <p className="font-mono tabular-nums text-sm font-semibold text-[#141E18]">
                     {plateTotals.carbsG} g
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-[#526056]">Gorduras</p>
+                  <p className="text-xs text-[#526056]">Gorduras</p>
                   <p className="font-mono tabular-nums text-sm font-semibold text-[#141E18]">
                     {plateTotals.fatG} g
                   </p>
                 </div>
               </div>
               {plateTotals.freeKcal > 0 && (
-                <p className="text-[11px] text-[#526056]">
+                <p className="text-xs text-[#526056]">
                   Inclui <strong className="font-mono tabular-nums">{plateTotals.freeKcal} kcal</strong> de alimentos livres (fora da soma de macros).
                 </p>
               )}
@@ -704,7 +690,7 @@ export function MealBuilderView({
                 type="button"
                 disabled={saving || plate.length === 0}
                 onClick={handleSaveMeal}
-                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] active:scale-[0.99] transition-all disabled:opacity-50 whitespace-nowrap"
+                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] hover:shadow-sm disabled:opacity-50 text-center leading-snug"
               >
                 {saving
                   ? 'Salvando...'

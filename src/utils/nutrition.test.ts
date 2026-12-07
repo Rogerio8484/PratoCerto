@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addDaysToIsoDate,
   buildCsvBackup,
   calculateMacrosForCalories,
   calculatePlanMetrics,
@@ -120,4 +121,11 @@ test('CSV backup exports profile, meals, closures, and neutralizes formulas', ()
   assert.ok(csv.startsWith('\uFEFF'), 'Contains UTF-8 BOM');
   assert.ok(csv.includes("'=HYPERLINK"), 'Escapes potential spreadsheet formula');
   assert.ok(csv.includes('PESO;2026-12-01;pesagem;Início'));
+});
+
+test('addDaysToIsoDate advances dates across month and year boundaries without drift', () => {
+  assert.equal(addDaysToIsoDate('2026-12-06', 1), '2026-12-07');
+  assert.equal(addDaysToIsoDate('2026-12-31', 1), '2027-01-01');
+  assert.equal(addDaysToIsoDate('2026-02-28', 1), '2026-03-01');
+  assert.equal(addDaysToIsoDate('2026-03-01', -1), '2026-02-28');
 });

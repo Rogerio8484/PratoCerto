@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Lock,
   Pencil,
   Plus,
+  RotateCcw,
   UtensilsCrossed,
 } from 'lucide-react';
 import {
@@ -36,12 +38,16 @@ interface TodayViewProps {
   profile: UserProfile;
   plan: PlanMetrics;
   todayDate: string;
+  realTodayDate: string;
   todayMeals: MealLog[];
   closures: DailyClosure[];
   todayClosure: DailyClosure | undefined;
   onStartMeal: (mealType: MealType) => void;
   onEditMeal: (meal: MealLog) => void;
   onCloseDay: () => Promise<void>;
+  onReopenDay: () => Promise<void>;
+  onNextDay: () => void;
+  onReturnToToday: () => void;
   closingDay: boolean;
 }
 
@@ -56,15 +62,20 @@ export function TodayView({
   profile,
   plan,
   todayDate,
+  realTodayDate,
   todayMeals,
   closures,
   todayClosure,
   onStartMeal,
   onEditMeal,
   onCloseDay,
+  onReopenDay,
+  onNextDay,
+  onReturnToToday,
   closingDay,
 }: TodayViewProps) {
   const [confirmingClose, setConfirmingClose] = useState(false);
+  const isDifferentDay = todayDate !== realTodayDate;
 
   const isClosed = Boolean(todayClosure?.closed);
   const dailyTarget = todayClosure?.closed ? todayClosure.targetKcal : plan.effectiveDailyKcal;
@@ -115,16 +126,35 @@ export function TodayView({
           <div className="lg:col-span-7 space-y-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <p className="text-sm text-[#526056]">
-                  Olá, <strong className="font-semibold text-[#141E18]">{profile.name}</strong> · Hoje ({formatShortBrDate(todayDate)})
-                </p>
+                <div className="flex flex-wrap items-center gap-2 text-sm text-[#526056]">
+                  <span>
+                    Olá, <strong className="font-semibold text-[#141E18]">{profile.name}</strong> ·{' '}
+                    {isDifferentDay ? `Dia ${formatShortBrDate(todayDate)}` : `Hoje (${formatShortBrDate(todayDate)})`}
+                  </span>
+                  {isDifferentDay && (
+                    <button
+                      type="button"
+                      onClick={onReturnToToday}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D4DDD7] bg-[#F7F9F7] hover:bg-[#E4EFE7] hover:border-[#14532D] text-xs font-semibold text-[#14532D]"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Voltar para hoje</span>
+                    </button>
+                  )}
+                </div>
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#141E18] mt-1">
-                  {isOverDailyTarget ? 'Você passou da meta de hoje' : 'Quanto ainda posso consumir hoje'}
+                  {isOverDailyTarget
+                    ? isDifferentDay
+                      ? 'Você passou da meta deste dia'
+                      : 'Você passou da meta de hoje'
+                    : isDifferentDay
+                      ? 'Quanto ainda posso consumir neste dia'
+                      : 'Quanto ainda posso consumir hoje'}
                 </h1>
               </div>
               {isClosed && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#14532D]">
-                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#14532D]">
+                  <Lock className="w-4 h-4" aria-hidden="true" />
                   Dia encerrado
                 </span>
               )}
@@ -181,8 +211,8 @@ export function TodayView({
           {/* Right column: Macros breakdown + Close day action */}
           <div className="lg:col-span-5 lg:border-l lg:border-[#EEF2EF] lg:pl-8 space-y-5">
             <div>
-              <p className="text-xs font-medium text-[#526056] mb-3">
-                Macronutrientes de hoje (consumido / meta)
+              <p className="text-sm font-medium text-[#526056] mb-3">
+                Macronutrientes do dia (consumido / meta)
               </p>
               <div className="space-y-3">
                 {[
@@ -208,13 +238,13 @@ export function TodayView({
                   const pct = m.target > 0 ? Math.min(100, Math.round((m.current / m.target) * 100)) : 0;
                   return (
                     <div key={m.label} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex items-center justify-between text-sm">
                         <span className="font-medium text-[#1F2D24]">{m.label}</span>
                         <span className="font-mono tabular-nums text-[#4B5950]">
                           <strong className="text-[#141E18]">{m.current}g</strong> / {m.target}g
                         </span>
                       </div>
-                      <div className="h-1.5 w-full rounded-full bg-[#EEF2EF] overflow-hidden">
+                      <div className="h-2 w-full rounded-full bg-[#EEF2EF] overflow-hidden">
                         <div
                           className={`h-full rounded-full ${m.barClass}`}
                           style={{ width: `${pct}%` }}
@@ -225,7 +255,7 @@ export function TodayView({
                 })}
               </div>
               {hasFreeItemsToday && (
-                <p className="text-[11px] text-[#526056] mt-2.5">
+                <p className="text-xs text-[#526056] mt-2.5">
                   Itens livres somam nas calorias do dia, sem alterar os gramas de macros.
                 </p>
               )}
@@ -233,40 +263,69 @@ export function TodayView({
 
             <div className="pt-4 border-t border-[#EEF2EF]">
               {isClosed ? (
-                <div className="rounded-xl bg-[#F2F7F3] border border-[#D4E4D8] p-3.5 space-y-1">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-[#14532D]">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Dia encerrado com sucesso</span>
+                <div key="day-closed-panel" className="rounded-xl bg-[#F2F7F3] border border-[#D4E4D8] p-4 space-y-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-base font-semibold text-[#14532D]">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Dia encerrado com sucesso</span>
+                    </div>
+                    <p className="text-sm text-[#4B5950]">
+                      Saldo final:{' '}
+                      <strong className="font-mono tabular-nums text-[#141E18]">
+                        {todayClosure!.balanceKcal > 0 ? '+' : ''}
+                        {todayClosure!.balanceKcal} kcal
+                      </strong>
+                      {todayClosure!.adjustmentForNextDaysKcal !== 0
+                        ? ` · Ajuste para os próximos dias: ${todayClosure!.adjustmentForNextDaysKcal > 0 ? '+' : ''}${todayClosure!.adjustmentForNextDaysKcal} kcal/dia.`
+                        : ' · Meta dos próximos dias mantida.'}
+                    </p>
                   </div>
-                  <p className="text-xs text-[#4B5950]">
-                    Saldo final:{' '}
-                    <strong className="font-mono tabular-nums text-[#141E18]">
-                      {todayClosure!.balanceKcal > 0 ? '+' : ''}
-                      {todayClosure!.balanceKcal} kcal
-                    </strong>
-                    {todayClosure!.adjustmentForNextDaysKcal !== 0
-                      ? ` · Ajuste para os próximos dias: ${todayClosure!.adjustmentForNextDaysKcal > 0 ? '+' : ''}${todayClosure!.adjustmentForNextDaysKcal} kcal/dia.`
-                      : ' · Meta dos próximos dias mantida.'}
-                  </p>
+
+                  <div className="flex flex-col gap-2.5 pt-1">
+                    <button
+                      key="btn-reopen-day"
+                      type="button"
+                      disabled={closingDay}
+                      onClick={onReopenDay}
+                      data-testid="reopen-day-button"
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border-2 border-[#14532D] bg-white text-[#14532D] text-sm font-semibold hover:bg-[#E4EFE7] hover:shadow-sm inline-flex items-center justify-center gap-2 text-center"
+                    >
+                      <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{closingDay ? 'Reabrindo...' : 'Editar pratos do dia'}</span>
+                    </button>
+                    <button
+                      key="btn-next-day"
+                      type="button"
+                      disabled={closingDay}
+                      onClick={onNextDay}
+                      data-testid="next-day-button"
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] hover:shadow-sm inline-flex items-center justify-center gap-2 text-center"
+                    >
+                      <span>Pular para o próximo dia</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               ) : confirmingClose ? (
-                <div className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] p-3.5 space-y-3">
-                  <p className="text-xs text-[#78350F] leading-relaxed">
-                    Ao encerrar o dia, somamos todas as refeições de hoje, geramos o gráfico de déficit ou excesso e ajustamos as calorias dos próximos dias. Depois de encerrado, as refeições de hoje não poderão mais ser editadas.
+                <div key="day-confirm-close-panel" className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] p-4 space-y-3">
+                  <p className="text-sm text-[#78350F] leading-relaxed">
+                    Ao encerrar o dia, somamos todas as refeições, registramos o balanço de déficit ou excesso e ajustamos as calorias dos próximos dias. Se precisar, você poderá reabrir o dia para editar ou pular para o próximo dia.
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
+                      key="btn-confirm-close"
                       type="button"
                       disabled={closingDay}
                       onClick={handleConfirmCloseDay}
-                      className="min-h-[40px] px-4 py-2 rounded-lg bg-[#14532D] text-white text-xs font-semibold hover:bg-[#166534] transition-colors whitespace-nowrap"
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] hover:shadow-sm"
                     >
                       {closingDay ? 'Encerrando...' : 'Confirmar encerramento'}
                     </button>
                     <button
+                      key="btn-cancel-close"
                       type="button"
                       onClick={() => setConfirmingClose(false)}
-                      className="min-h-[40px] px-3 py-2 rounded-lg border border-[#D4DDD7] bg-white text-[#1F2D24] text-xs font-medium hover:bg-[#F7F9F7] transition-colors whitespace-nowrap"
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D4DDD7] bg-white text-[#1F2D24] text-sm font-medium hover:bg-[#E9EFEA]"
                     >
                       Cancelar
                     </button>
@@ -274,9 +333,10 @@ export function TodayView({
                 </div>
               ) : (
                 <button
+                  key="btn-open-close-day"
                   type="button"
                   onClick={() => setConfirmingClose(true)}
-                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-[#14532D] text-[#14532D] bg-white hover:bg-[#F2F7F3] text-sm font-semibold transition-colors whitespace-nowrap"
+                  className="w-full min-h-[48px] px-4 py-2.5 rounded-xl border-2 border-[#14532D] text-[#14532D] bg-white hover:bg-[#14532D] hover:text-white text-sm font-semibold hover:shadow-sm text-center leading-snug"
                 >
                   Encerrar o dia e ajustar próximos dias
                 </button>
@@ -317,10 +377,10 @@ export function TodayView({
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <h3 className="font-display text-base font-bold text-[#141E18]">
+                        <h3 className="font-display text-lg font-bold text-[#141E18]">
                           {meta.label}
                         </h3>
-                        <p className="text-xs text-[#526056] mt-0.5">
+                        <p className="text-sm text-[#526056] mt-0.5">
                           {slotMeals.length > 0
                             ? `${slotMeals.reduce((s, m) => s + m.totalKcal, 0)} kcal registradas`
                             : `Meta sugerida: ~${suggestedTarget} kcal`}
@@ -334,14 +394,14 @@ export function TodayView({
                     </div>
 
                     {slotMeals.length === 0 ? (
-                      <p className="text-xs text-[#6B7A70] leading-relaxed">
+                      <p className="text-sm text-[#526056] leading-relaxed">
                         {meta.subtitle}. Marque o que está disponível para montar seu prato automaticamente.
                       </p>
                     ) : (
                       <div className="divide-y divide-[#EEF2EF]">
                         {slotMeals.map((meal) => (
                           <div key={meal.id} className="py-2.5 first:pt-0 last:pb-0 space-y-2">
-                            <ul className="text-xs text-[#334239] space-y-1">
+                            <ul className="text-sm text-[#334239] space-y-1">
                               {meal.items.length > 0 ? (
                                 meal.items.map((item) => (
                                   <li key={item.id} className="flex items-baseline justify-between gap-2">
@@ -367,7 +427,7 @@ export function TodayView({
                             </ul>
 
                             <div className="flex items-center justify-between gap-2 pt-1">
-                              <span className="text-[11px] font-mono tabular-nums text-[#526056]">
+                              <span className="text-xs font-mono tabular-nums text-[#526056]">
                                 P {meal.proteinG}g · C {meal.carbsG}g · G {meal.fatG}g
                               </span>
                               {!isClosed && (
@@ -375,7 +435,7 @@ export function TodayView({
                                   type="button"
                                   onClick={() => onEditMeal(meal)}
                                   aria-label={`Editar ${meal.label}`}
-                                  className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D4DDD7] text-xs font-semibold text-[#1F2D24] hover:bg-[#F2F7F3] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                  className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-[#D4DDD7] bg-white text-sm font-semibold text-[#1F2D24] hover:bg-[#E4EFE7] hover:border-[#14532D] hover:text-[#14532D] inline-flex items-center gap-1.5 whitespace-nowrap"
                                 >
                                   <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                                   Editar
@@ -393,13 +453,13 @@ export function TodayView({
                       <button
                         type="button"
                         onClick={() => onStartMeal(slot)}
-                        className={`w-full min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap ${
+                        className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap ${
                           slotMeals.length === 0
-                            ? 'bg-[#14532D] text-white hover:bg-[#166534]'
-                            : 'bg-[#F2F7F3] text-[#14532D] hover:bg-[#E4EFE7]'
+                            ? 'bg-[#14532D] text-white hover:bg-[#166534] hover:shadow-sm'
+                            : 'bg-[#F2F7F3] text-[#14532D] border border-[#C6DBC9] hover:bg-[#DCECE0] hover:border-[#14532D]'
                         }`}
                       >
-                        <UtensilsCrossed className="w-3.5 h-3.5" aria-hidden="true" />
+                        <UtensilsCrossed className="w-4 h-4" aria-hidden="true" />
                         <span>
                           {slotMeals.length === 0
                             ? `Montar ${meta.label.toLowerCase()}`
@@ -421,7 +481,7 @@ export function TodayView({
               <h2 className="font-display text-lg font-bold text-[#141E18]">
                 Comeu algo fora do plano?
               </h2>
-              <p className="text-xs text-[#526056] leading-relaxed">
+              <p className="text-sm text-[#526056] leading-relaxed">
                 Lance alimentos da lista ou itens livres para manter o saldo calórico do dia sempre atualizado.
               </p>
             </div>
@@ -430,14 +490,14 @@ export function TodayView({
               <button
                 type="button"
                 onClick={() => onStartMeal('fora_do_plano')}
-                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1F2D24] text-white text-sm font-semibold hover:bg-[#2F4136] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#1F2D24] text-white text-sm font-semibold hover:bg-[#14532D] hover:shadow-sm inline-flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" aria-hidden="true" />
                 <span>Lançar alimentos</span>
               </button>
             ) : (
-              <p className="text-xs text-[#526056]">
-                Dia encerrado — novos lançamentos bloqueados.
+              <p className="text-sm text-[#526056]">
+                Dia encerrado — toque em "Editar pratos do dia" acima caso queira alterar algo.
               </p>
             )}
 
@@ -457,7 +517,7 @@ export function TodayView({
                         <p className="text-sm font-medium text-[#141E18] truncate">
                           {summary}
                         </p>
-                        <p className="text-xs font-mono tabular-nums text-[#526056] mt-0.5">
+                        <p className="text-sm font-mono tabular-nums text-[#526056] mt-0.5">
                           {Math.round(meal.totalKcal)} kcal
                         </p>
                       </div>
@@ -466,7 +526,7 @@ export function TodayView({
                           type="button"
                           onClick={() => onEditMeal(meal)}
                           aria-label={`Editar lançamento fora do plano ${summary}`}
-                          className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D4DDD7] text-xs font-semibold text-[#1F2D24] hover:bg-[#F7F9F7] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+                          className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-[#D4DDD7] bg-white text-sm font-semibold text-[#1F2D24] hover:bg-[#E4EFE7] hover:border-[#14532D] hover:text-[#14532D] inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
                         >
                           <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                           Editar

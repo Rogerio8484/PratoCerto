@@ -917,6 +917,46 @@ function createApp() {
     }
   });
 
+  // Reopen a closed day so meals can be edited again
+  app.post('/api/days/:date/reopen', (req, res) => {
+    try {
+      const date = req.params.date;
+      if (!ISO_DATE_RE.test(date)) {
+        return res.status(400).json({ error: 'Data inválida.' });
+      }
+
+      const profileRow = db.prepare('SELECT * FROM profile WHERE id = 1').get() as
+        | ProfileRow
+        | undefined;
+      if (!profileRow) {
+        return res.status(400).json({ error: 'Cadastre seu perfil primeiro.' });
+      }
+
+      db.prepare('DELETE FROM daily_closures WHERE date = ?').run(date);
+
+      const latestClosure = db
+        .prepare(
+          'SELECT adjustment_for_next_days_kcal FROM daily_closures WHERE closed = 1 ORDER BY date DESC LIMIT 1'
+        )
+        .get() as { adjustment_for_next_days_kcal: number } | undefined;
+
+      const nextAdjustment = latestClosure ? Number(latestClosure.adjustment_for_next_days_kcal) || 0 : 0;
+      const nextDays = nextAdjustment !== 0 ? 3 : 0;
+      const nowIso = new Date().toISOString();
+
+      db.prepare(`
+        UPDATE profile
+        SET daily_adjustment_kcal = ?, adjustment_days_remaining = ?, updated_at = ?
+        WHERE id = 1
+      `).run(nextAdjustment, nextDays, nowIso);
+
+      res.json(readFullState());
+    } catch (err) {
+      console.error('Error reopening day:', err);
+      res.status(500).json({ error: 'Erro ao reabrir o dia para edição.' });
+    }
+  });
+
   // Add weight measurement
   app.post('/api/weights', (req, res) => {
     try {
