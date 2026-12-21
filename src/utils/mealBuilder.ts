@@ -12,6 +12,26 @@ export function roundToHalf(value: number): number {
   return Math.round(value * 2) / 2;
 }
 
+export function roundQuantityPrecision(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Parses a user-typed quantity string supporting both comma and dot decimals (e.g. "0,5", "0,3", "1.5", "2").
+ * Returns null if the input is not a valid finite non-negative number.
+ */
+export function parseQuantityInput(raw: string): number | null {
+  const normalized = raw.trim().replace(',', '.');
+  if (!normalized || !/^\d*\.?\d+$/.test(normalized)) {
+    return null;
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return null;
+  }
+  return roundQuantityPrecision(parsed);
+}
+
 export function computePlateTotals(plate: PlateItem[]): PlateTotals {
   let totalKcal = 0;
   let proteinG = 0;
@@ -53,7 +73,7 @@ export function createPlateItemFromFood(food: FoodItem, quantity?: number): Plat
   const isGrams = food.unitSingular === 'g';
   const resolvedQty = isGrams
     ? Math.max(10, Math.round(quantity ?? 100))
-    : roundToHalf(Math.max(0.5, quantity ?? 1));
+    : Math.max(0.1, roundQuantityPrecision(quantity ?? 1));
 
   return {
     id: `food_${food.id}`,
@@ -82,14 +102,43 @@ export function adjustPlateItemQuantity(
       next.push(item);
       continue;
     }
+    const maxQty = isGramPlateItem(item) ? 2000 : 50;
     const updatedQty = isGramPlateItem(item)
-      ? Math.round(item.quantity + delta)
-      : roundToHalf(item.quantity + delta);
+      ? Math.min(maxQty, Math.round(item.quantity + delta))
+      : Math.min(maxQty, roundQuantityPrecision(item.quantity + delta));
     if (updatedQty <= 0) {
       // Reaching 0 removes the item from the plate
       continue;
     }
     next.push({ ...item, quantity: updatedQty });
+  }
+  return next;
+}
+
+/**
+ * Sets an item's quantity directly (used when the user clicks the number and types an integer or decimal like 0,5 or 0,3).
+ * Setting 0 removes the item from the plate.
+ */
+export function setPlateItemQuantity(
+  plate: PlateItem[],
+  itemId: string,
+  quantity: number
+): PlateItem[] {
+  if (!Number.isFinite(quantity) || quantity < 0) return plate;
+  const next: PlateItem[] = [];
+  for (const item of plate) {
+    if (item.id !== itemId) {
+      next.push(item);
+      continue;
+    }
+    const maxQty = isGramPlateItem(item) ? 2000 : 50;
+    const clamped = isGramPlateItem(item)
+      ? Math.min(maxQty, Math.round(quantity))
+      : Math.min(maxQty, roundQuantityPrecision(quantity));
+    if (clamped <= 0) {
+      continue;
+    }
+    next.push({ ...item, quantity: clamped });
   }
   return next;
 }
@@ -146,58 +195,147 @@ function pickBySeed<T>(items: T[], seed: number): T | undefined {
   return items[idx];
 }
 
-function computePortionForBudget(food: FoodItem, slotBudget: number): number {
-  const isGrams = food.unitSingular === 'g';
-  if (isGrams) {
-    const minQty = food.defaultMinQty ?? 50;
-    const maxQty = food.defaultMaxQty ?? 250;
-    if (food.kcalPerUnit <= 0) return 100;
-    const ideal = Math.floor(slotBudget / food.kcalPerUnit / 10) * 10;
-    return Math.max(minQty, Math.min(maxQty, ideal || minQty));
+function getIntegerBounds(food: FoodItem): { minQty: number; maxQty: number; step: number } {
+  if (food.unitSingular === 'g') {
+    return {
+      minQty: Math.max(50, Math.round((food.defaultMinQty ?? 50) / 10) * 10),
+      maxQty: Math.max(100, Math.round((food.defaultMaxQty ?? 250) / 10) * 10),
+      step: 10,
+    };
   }
-  const minQty = food.defaultMinQty ?? 0.5;
-  const maxQty = food.defaultMaxQty ?? 4;
-  if (food.kcalPerUnit <= 0) return 1;
-  const ideal = Math.floor((slotBudget / food.kcalPerUnit) * 2) / 2;
-  return Math.max(Math.min(0.5, minQty), Math.min(maxQty, ideal || minQty));
+  const minQty = Math.max(1, Math.round(food.defaultMinQty ?? 1));
+  const maxQty = Math.max(minQty, Math.round(food.defaultMaxQty ?? 6));
+  return { minQty, maxQty, step: 1 };
 }
 
-function trimPlateToTarget(items: PlateItem[], target: number): PlateItem[] {
+function computeIntegerPortionForBudget(food: FoodItem, slotBudget: number): number {
+  const { minQty, maxQty, step } = getIntegerBounds(food);
+  if (food.kcalPerUnit <= 0) return minQty;
+  if (food.unitSingular === 'g') {
+    const ideal = Math.round(slotBudget / food.kcalPerUnit / step) * step;
+    return Math.max(minQty, Math.min(maxQty, ideal || minQty));
+  }
+  const ideal = Math.round(slotBudget / food.kcalPerUnit);
+  return Math.max(minQty, Math.min(maxQty, ideal || 1));
+}
+
+function getFoodProportionalWeight(food: FoodItem): number {
+  if (food.id === 'feijao' || food.id === 'feijao_com_calabresa_e_paio') {
+    return 0.22;
+  }
+  switch (food.group) {
+    case 'pratos_completos':
+      return 0.5;
+    case 'carnes_peixes_ovos':
+      return 0.42;
+    case 'paes_biscoitos_bolos':
+      return 0.3;
+    case 'arroz_feijao_massas':
+      return 0.3;
+    case 'frutas':
+      return 0.18;
+    case 'salada_azeite_manteiga':
+      return 0.1;
+    case 'bebidas':
+      return 0.12;
+    default:
+      return 0.25;
+  }
+}
+
+function balanceIntegerPlateToTarget(
+  items: PlateItem[],
+  foodsById: Map<string, FoodItem>,
+  targetBudgetsById: Map<string, number>,
+  target: number
+): PlateItem[] {
   const combined = items.map((item) => ({ ...item }));
+
+  // 1. Trim down highest-calorie variable items in whole steps if over target
   let guard = 0;
-  while (computePlateTotals(combined).totalKcal > target && guard < 30) {
+  while (computePlateTotals(combined).totalKcal > target && guard < 40) {
     guard++;
     let bestIdx = -1;
-    let bestKcal = -1;
+    let bestScore = -Infinity;
     for (let i = 0; i < combined.length; i++) {
       const item = combined[i];
       if (item.group === 'bebidas' || item.foodId === 'salada_crua') continue;
-      const minFloor = isGramPlateItem(item) ? 50 : 0.5;
+      const minFloor = isGramPlateItem(item) ? 50 : 1;
       if (item.quantity > minFloor) {
         const contribution = item.kcalPerUnit * item.quantity;
-        if (contribution > bestKcal) {
-          bestKcal = contribution;
+        const desired = item.foodId ? (targetBudgetsById.get(item.foodId) ?? contribution) : contribution;
+        // Prefer trimming items that are most above their proportional budget
+        const excessRatio = desired > 0 ? (contribution - desired) / desired : 0;
+        const score = excessRatio * 1000 + contribution;
+        if (score > bestScore) {
+          bestScore = score;
           bestIdx = i;
         }
       }
     }
     if (bestIdx === -1) break;
     const targetItem = combined[bestIdx];
-    const step = isGramPlateItem(targetItem) ? 20 : 0.5;
-    const minFloor = isGramPlateItem(targetItem) ? 50 : 0.5;
+    const step = isGramPlateItem(targetItem) ? 10 : 1;
+    const minFloor = isGramPlateItem(targetItem) ? 50 : 1;
     combined[bestIdx] = {
       ...targetItem,
-      quantity: isGramPlateItem(targetItem)
-        ? Math.max(minFloor, Math.round(targetItem.quantity - step))
-        : Math.max(minFloor, roundToHalf(targetItem.quantity - step)),
+      quantity: Math.max(minFloor, Math.round(targetItem.quantity - step)),
     };
   }
+
+  // 2. Proportionally top up variable items in whole steps when comfortably below target
+  guard = 0;
+  while (guard < 30) {
+    guard++;
+    const currentKcal = computePlateTotals(combined).totalKcal;
+    const remaining = target - currentKcal;
+    if (remaining < 30) break;
+
+    let bestIdx = -1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < combined.length; i++) {
+      const item = combined[i];
+      if (
+        item.group === 'bebidas' ||
+        item.foodId === 'salada_crua' ||
+        item.foodId === 'azeite_oliva' ||
+        item.foodId === 'manteiga' ||
+        item.foodId === 'acucar'
+      ) {
+        continue;
+      }
+      const food = item.foodId ? foodsById.get(item.foodId) : undefined;
+      if (!food) continue;
+      const { maxQty, step } = getIntegerBounds(food);
+      if (item.quantity + step > maxQty) continue;
+
+      const addedKcal = item.kcalPerUnit * step;
+      if (addedKcal <= 0 || addedKcal > remaining + 25) continue;
+
+      const desired = targetBudgetsById.get(food.id) ?? addedKcal;
+      const afterKcal = item.kcalPerUnit * (item.quantity + step);
+      // Prefer items that stay closest to their proportional share
+      const fitScore = desired - Math.abs(desired - afterKcal) - (afterKcal > target ? 500 : 0);
+      if (fitScore > bestScore) {
+        bestScore = fitScore;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) break;
+    const targetItem = combined[bestIdx];
+    const step = isGramPlateItem(targetItem) ? 10 : 1;
+    combined[bestIdx] = {
+      ...targetItem,
+      quantity: Math.round(targetItem.quantity + step),
+    };
+  }
+
   return combined;
 }
 
 /**
- * Automatically builds a balanced plate in household measures (or grams for potato options)
- * without exceeding the meal target calorie budget whenever feasible.
+ * Automatically builds a balanced plate in whole integer household measures (or multiples of 10g for gram items)
+ * proportional to the meal target calorie budget.
  */
 export function assembleMealPlate(
   selectedFoods: FoodItem[],
@@ -207,6 +345,9 @@ export function assembleMealPlate(
   if (selectedFoods.length === 0) return [];
 
   const target = Math.max(150, Math.round(mealTargetKcal));
+  const foodsById = new Map(selectedFoods.map((f) => [f.id, f]));
+  const targetBudgetsById = new Map<string, number>();
+
   const byGroup = {
     pratos: selectedFoods.filter((f) => f.group === 'pratos_completos'),
     proteinas: selectedFoods.filter((f) => f.group === 'carnes_peixes_ovos'),
@@ -220,7 +361,7 @@ export function assembleMealPlate(
   const chosen: PlateItem[] = [];
   let remainingBudget = target;
 
-  // 1. Always select at most ONE beverage if any beverage was checked
+  // 1. Select at most ONE beverage if any beverage was checked
   const pickedDrink = pickBySeed(byGroup.bebidas, variationSeed);
   const sugar = byGroup.saladas.find((f) => f.id === 'acucar');
   if (pickedDrink) {
@@ -239,7 +380,7 @@ export function assembleMealPlate(
     }
   }
 
-  // 2. Include raw salad if marked (low calorie, high volume)
+  // 2. Include raw salad if marked
   const rawSalad = byGroup.saladas.find((f) => f.id === 'salada_crua');
   const oliveOil = byGroup.saladas.find((f) => f.id === 'azeite_oliva');
   const butter = byGroup.saladas.find((f) => f.id === 'manteiga');
@@ -256,16 +397,17 @@ export function assembleMealPlate(
   // 3. Complete dish takes precedence as the main meal when selected
   if (byGroup.pratos.length > 0) {
     const mainDish = pickBySeed(byGroup.pratos, variationSeed)!;
-    const qty = computePortionForBudget(mainDish, Math.max(100, remainingBudget));
+    const budget = Math.max(100, remainingBudget);
+    targetBudgetsById.set(mainDish.id, budget);
+    const qty = computeIntegerPortionForBudget(mainDish, budget);
     chosen.unshift(createPlateItemFromFood(mainDish, qty));
     remainingBudget -= mainDish.kcalPerUnit * qty;
 
-    // Optional fruit dessert if selected and budget allows
     const fruit = pickBySeed(byGroup.frutas, variationSeed);
     if (fruit && remainingBudget >= fruit.kcalPerUnit) {
       chosen.push(createPlateItemFromFood(fruit, 1));
     }
-    return chosen;
+    return balanceIntegerPlateToTarget(chosen, foodsById, targetBudgetsById, target);
   }
 
   // 4. Otherwise compose Protein + Carb/Side (or Breakfast/Snack items)
@@ -293,9 +435,8 @@ export function assembleMealPlate(
     candidates.push({ food: mainCarb, weight: feijao ? 0.28 : 0.36 });
   }
   if (feijao) {
-    candidates.push({ food: feijao, weight: 0.2 });
+    candidates.push({ food: feijao, weight: 0.22 });
   }
-  // Add breads/cakes if no lunch base, or if only bread/fruit/protein (e.g. breakfast eggs + bread)
   if (mainBread && (!mainCarb || byGroup.bases.length === 0)) {
     candidates.push({ food: mainBread, weight: mainProtein ? 0.35 : 0.6 });
     if (butter && mainBread.id !== 'pao_frances_com_manteiga') {
@@ -306,7 +447,6 @@ export function assembleMealPlate(
     candidates.push({ food: mainFruit, weight: candidates.length === 0 ? 1 : 0.2 });
   }
 
-  // Fallback if user only selected olive oil/butter or an extra food
   if (candidates.length === 0) {
     const remainingSelected = selectedFoods.filter(
       (f) => !chosen.some((c) => c.foodId === f.id)
@@ -323,16 +463,17 @@ export function assembleMealPlate(
   const builtMains: PlateItem[] = [];
   for (const entry of candidates) {
     const slotBudget = availableForMains * (entry.weight / totalWeight);
-    const qty = computePortionForBudget(entry.food, slotBudget);
+    targetBudgetsById.set(entry.food.id, slotBudget);
+    const qty = computeIntegerPortionForBudget(entry.food, slotBudget);
     builtMains.push(createPlateItemFromFood(entry.food, qty));
   }
 
-  return trimPlateToTarget([...builtMains, ...chosen], target);
+  return balanceIntegerPlateToTarget([...builtMains, ...chosen], foodsById, targetBudgetsById, target);
 }
 
 /**
- * Builds a pre-assembled plate that includes EVERY selected food (never drops any item),
- * sizing quantities automatically to stay close to the meal calorie target.
+ * Builds a pre-assembled plate including EVERY selected food (never drops any item),
+ * sizing whole integer quantities proportionally to the meal calorie target.
  */
 export function assemblePlateWithAllSelected(
   selectedFoods: FoodItem[],
@@ -341,33 +482,29 @@ export function assemblePlateWithAllSelected(
   if (selectedFoods.length === 0) return [];
 
   const target = Math.max(150, Math.round(mealTargetKcal));
+  const foodsById = new Map(selectedFoods.map((f) => [f.id, f]));
+  const targetBudgetsById = new Map<string, number>();
+
   const fixedItems: PlateItem[] = [];
   const variableFoods: Array<{ food: FoodItem; weight: number }> = [];
   let remainingBudget = target;
 
-  const groupWeights: Record<string, number> = {
-    pratos_completos: 0.5,
-    carnes_peixes_ovos: 0.42,
-    arroz_feijao_massas: 0.28,
-    paes_biscoitos_bolos: 0.3,
-    frutas: 0.18,
-    salada_azeite_manteiga: 0.1,
-    bebidas: 0.12,
-  };
-
   for (const food of selectedFoods) {
-    if (food.group === 'bebidas' || food.id === 'salada_crua') {
-      const item = createPlateItemFromFood(food, 1);
-      fixedItems.push(item);
-      remainingBudget -= item.kcalPerUnit * item.quantity;
-    } else if (food.id === 'azeite_oliva' || food.id === 'manteiga' || food.id === 'acucar') {
+    const isFixedHelper =
+      food.group === 'bebidas' ||
+      food.id === 'salada_crua' ||
+      food.id === 'azeite_oliva' ||
+      food.id === 'manteiga' ||
+      food.id === 'acucar';
+
+    if (isFixedHelper && selectedFoods.length > 1) {
       const item = createPlateItemFromFood(food, 1);
       fixedItems.push(item);
       remainingBudget -= item.kcalPerUnit * item.quantity;
     } else {
       variableFoods.push({
         food,
-        weight: groupWeights[food.group] ?? 0.25,
+        weight: getFoodProportionalWeight(food),
       });
     }
   }
@@ -377,7 +514,8 @@ export function assemblePlateWithAllSelected(
 
   const builtVariable: PlateItem[] = variableFoods.map(({ food, weight }) => {
     const slotBudget = availableBudget * (weight / totalWeight);
-    const qty = computePortionForBudget(food, slotBudget);
+    targetBudgetsById.set(food.id, slotBudget);
+    const qty = computeIntegerPortionForBudget(food, slotBudget);
     return createPlateItemFromFood(food, qty);
   });
 
@@ -390,7 +528,7 @@ export function assemblePlateWithAllSelected(
     .map((f) => byFoodId.get(f.id))
     .filter((item): item is PlateItem => Boolean(item));
 
-  return trimPlateToTarget(ordered, target);
+  return balanceIntegerPlateToTarget(ordered, foodsById, targetBudgetsById, target);
 }
 
 /**

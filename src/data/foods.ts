@@ -838,9 +838,10 @@ export function formatQuantityLabel(
   if (isGramUnit(unitSingular)) {
     return `${Math.round(quantity)} g`;
   }
-  const formatted = Number.isInteger(quantity)
-    ? String(quantity)
-    : quantity.toFixed(1).replace('.', ',');
-  const unit = quantity === 1 ? unitSingular : unitPlural;
+  const rounded = Math.round(quantity * 100) / 100;
+  const formatted = Number.isInteger(rounded)
+    ? String(rounded)
+    : String(rounded).replace('.', ',');
+  const unit = rounded === 1 ? unitSingular : unitPlural;
   return `${formatted} ${unit}`;
 }

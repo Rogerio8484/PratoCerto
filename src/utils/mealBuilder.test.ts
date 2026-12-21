@@ -9,6 +9,8 @@ import {
   assemblePlateWithAllSelected,
   computePlateTotals,
   normalizeLegacyMealItems,
+  parseQuantityInput,
+  setPlateItemQuantity,
 } from './mealBuilder';
 import type { MealLog } from '../types';
 
@@ -18,7 +20,7 @@ const byId = (id: string) => {
   return found;
 };
 
-test('assembles balanced plate with protein, sides, salad, and at most one beverage under target', () => {
+test('assembles balanced plate with protein, sides, salad, and at most one beverage in whole integers', () => {
   const available = [
     byId('peito_frango_assado'),
     byId('arroz_branco'),
@@ -33,9 +35,9 @@ test('assembles balanced plate with protein, sides, salad, and at most one bever
   assert.ok(plate.length >= 3, 'Includes multiple food groups');
   const drinks = plate.filter((i) => i.group === 'bebidas');
   assert.equal(drinks.length, 1, 'Picks exactly one beverage from checked options');
-  assert.ok(totals.totalKcal <= 550, `Expected <= 550 kcal, got ${totals.totalKcal}`);
+  assert.ok(totals.totalKcal <= 575, `Expected proportional close to 550 kcal, got ${totals.totalKcal}`);
   for (const item of plate) {
-    assert.equal((item.quantity * 2) % 1, 0, 'Quantities are always multiples of 0.5');
+    assert.equal(Number.isInteger(item.quantity), true, `Expected integer quantity for ${item.name}, got ${item.quantity}`);
   }
 });
 
@@ -51,19 +53,46 @@ test('complete dish enters as main dish without mixing extra rice/pasta', () => 
   assert.ok(!plate.some((i) => i.foodId === 'arroz_branco'));
 });
 
-test('adjustPlateItemQuantity supports 0.5 and 1.0 increments and removes item at zero', () => {
+test('adjustPlateItemQuantity supports integer increments and removes item at zero', () => {
   let plate = addManualFoodsToPlate([], [byId('banana'), byId('pao_de_forma')]);
   assert.equal(plate[0].quantity, 1);
 
-  plate = adjustPlateItemQuantity(plate, plate[0].id, 0.5);
-  assert.equal(plate[0].quantity, 1.5);
+  plate = adjustPlateItemQuantity(plate, plate[0].id, 1);
+  assert.equal(plate[0].quantity, 2);
 
   plate = adjustPlateItemQuantity(plate, plate[0].id, -1);
-  assert.equal(plate[0].quantity, 0.5);
+  assert.equal(plate[0].quantity, 1);
 
-  plate = adjustPlateItemQuantity(plate, plate[0].id, -0.5);
+  plate = adjustPlateItemQuantity(plate, plate[0].id, -1);
   assert.equal(plate.length, 1, 'Item removed when quantity reaches 0');
   assert.equal(plate[0].foodId, 'pao_de_forma');
+});
+
+test('parseQuantityInput and setPlateItemQuantity support decimals like 0,5 and 0,3', () => {
+  assert.equal(parseQuantityInput('0,5'), 0.5);
+  assert.equal(parseQuantityInput('0,3'), 0.3);
+  assert.equal(parseQuantityInput('1.25'), 1.25);
+  assert.equal(parseQuantityInput('3'), 3);
+  assert.equal(parseQuantityInput('0'), 0);
+  assert.equal(parseQuantityInput('abc'), null);
+
+  let plate = addManualFoodsToPlate([], [byId('pao_frances_sem_manteiga'), byId('arroz_branco')]);
+  plate = setPlateItemQuantity(plate, plate[0].id, 0.3);
+  assert.equal(plate[0].quantity, 0.3);
+  assert.equal(
+    formatQuantityLabel(plate[0].quantity, plate[0].unitSingular, plate[0].unitPlural),
+    '0,3 unidades'
+  );
+
+  plate = setPlateItemQuantity(plate, plate[1].id, 0.5);
+  assert.equal(plate[1].quantity, 0.5);
+  assert.equal(
+    formatQuantityLabel(plate[1].quantity, plate[1].unitSingular, plate[1].unitPlural),
+    '0,5 colheres de sopa'
+  );
+
+  plate = setPlateItemQuantity(plate, plate[0].id, 0);
+  assert.equal(plate.length, 1, 'Setting quantity to 0 removes item');
 });
 
 test('free foods add calories without polluting macro grams', () => {
@@ -153,7 +182,7 @@ test('includes potatoes in grams and Pão francês (sem manteiga) with gram adju
   assert.equal(plate[0].foodId, 'pao_frances_sem_manteiga');
 });
 
-test('assemblePlateWithAllSelected includes every chosen food without dropping any item', () => {
+test('assemblePlateWithAllSelected includes every chosen food in whole integer proportional quantities', () => {
   const chosen = [
     byId('bife_de_file'),
     byId('arroz_branco'),
@@ -165,13 +194,26 @@ test('assemblePlateWithAllSelected includes every chosen food without dropping a
   const plate = assemblePlateWithAllSelected(chosen, 650);
   assert.equal(plate.length, chosen.length, 'All 6 selected foods must appear on the plate');
   for (const food of chosen) {
-    assert.ok(
-      plate.some((item) => item.foodId === food.id),
-      `Expected ${food.name} to be present on the plate`
-    );
+    const item = plate.find((p) => p.foodId === food.id);
+    assert.ok(item, `Expected ${food.name} to be present on the plate`);
+    assert.equal(Number.isInteger(item.quantity), true, `Expected integer quantity for ${food.name}, got ${item.quantity}`);
   }
   const potato = plate.find((item) => item.foodId === 'batata_assada')!;
   assert.ok(potato.quantity >= 50, 'Gram potato has valid gram quantity');
+
+  // Higher calorie target scales portions up proportionally
+  const higherTargetPlate = assemblePlateWithAllSelected(
+    [byId('peito_frango_assado'), byId('arroz_branco'), byId('feijao')],
+    850
+  );
+  const lowerTargetPlate = assemblePlateWithAllSelected(
+    [byId('peito_frango_assado'), byId('arroz_branco'), byId('feijao')],
+    420
+  );
+  assert.ok(
+    computePlateTotals(higherTargetPlate).totalKcal > computePlateTotals(lowerTargetPlate).totalKcal,
+    'Higher calorie target yields proportionally higher plate calories'
+  );
 
   const leitePo = byId('leite_em_po_200ml');
   assert.equal(leitePo.group, 'bebidas');

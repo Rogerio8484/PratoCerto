@@ -429,7 +429,7 @@ function sanitizePlateItems(rawItems: unknown): PlateItem[] | null {
         : undefined,
       unitSingular,
       unitPlural,
-      quantity: isGramItem ? Math.round(quantity) : Math.round(quantity * 2) / 2,
+      quantity: isGramItem ? Math.round(quantity) : Math.round(quantity * 100) / 100,
       kcalPerUnit: isGramItem ? Number(kcalPerUnit.toFixed(3)) : Math.round(kcalPerUnit),
       proteinPerUnit: isFree
         ? 0
