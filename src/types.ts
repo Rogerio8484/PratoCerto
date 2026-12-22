@@ -90,6 +90,7 @@ export interface UserProfile {
   manualDailyKcal: number | null;
   dailyAdjustmentKcal: number;
   adjustmentDaysRemaining: number;
+  timezone?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -139,6 +140,18 @@ export interface FoodSearchResult {
 export interface AppStatePayload {
   profile: UserProfile | null;
   todayDate: string;
+  meals: MealLog[];
+  closures: DailyClosure[];
+  weights: WeightEntry[];
+  customFoods: FoodItem[];
+}
+
+export interface PratoCertoBackupPayload {
+  format: 'pratocerto-backup';
+  version: 1;
+  exportedAt: string;
+  timezone: string;
+  profile: UserProfile | null;
   meals: MealLog[];
   closures: DailyClosure[];
   weights: WeightEntry[];

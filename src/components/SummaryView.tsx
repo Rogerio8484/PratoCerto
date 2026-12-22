@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Calendar,
   CheckCircle2,
   Lock,
   Pencil,
@@ -29,9 +28,13 @@ interface SummaryViewProps {
   closures: DailyClosure[];
   onCloseDay: (date: string) => Promise<void>;
   onReopenDay: (date: string) => Promise<void>;
+  onEditDay: (date: string) => Promise<void>;
+  onEditMeal: (date: string, meal: MealLog) => Promise<void>;
   onNextDay: (fromDate: string) => void;
   closingDay: boolean;
 }
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatBrDate(isoDate: string): string {
   const [y, m, d] = isoDate.split('-');
@@ -46,6 +49,8 @@ export function SummaryView({
   closures,
   onCloseDay,
   onReopenDay,
+  onEditDay,
+  onEditMeal,
   onNextDay,
   closingDay,
 }: SummaryViewProps) {
@@ -68,7 +73,7 @@ export function SummaryView({
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [todayDate, allMeals, closures]);
 
-  const activeDate = availableDates.includes(selectedDate) ? selectedDate : todayDate;
+  const activeDate = ISO_DATE_RE.test(selectedDate) ? selectedDate : todayDate;
   const activeClosure = closureByDate.get(activeDate);
   const isTodaySelected = activeDate === todayDate;
   const isClosed = Boolean(activeClosure?.closed);
@@ -136,27 +141,51 @@ export function SummaryView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <Calendar className="w-4 h-4 text-[#526056]" aria-hidden="true" />
-          <label htmlFor="summary-day-select" className="sr-only">
-            Selecionar dia para ver o resumo
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <label htmlFor="summary-date-picker" className="sr-only">
+            Escolher qualquer data
           </label>
-          <select
-            id="summary-day-select"
+          <input
+            id="summary-date-picker"
+            data-testid="summary-date-picker"
+            type="date"
             value={activeDate}
             onChange={(e) => {
-              setSelectedDate(e.target.value);
-              setConfirmingClose(false);
+              if (e.target.value) {
+                setSelectedDate(e.target.value);
+                setConfirmingClose(false);
+              }
             }}
-            className="h-11 px-3.5 rounded-xl border border-[#D4DDD7] bg-white text-sm font-medium text-[#141E18] focus:outline-none focus:ring-2 focus:ring-[#14532D]/20 focus:border-[#14532D]"
-          >
-            {availableDates.map((d) => (
-              <option key={d} value={d}>
-                {d === todayDate ? `Dia atual (${formatBrDate(d)})` : formatBrDate(d)}
-                {closureByDate.get(d)?.closed ? ' · Encerrado' : ''}
-              </option>
-            ))}
-          </select>
+            className="h-11 px-3.5 rounded-xl border border-[#D4DDD7] bg-white font-mono tabular-nums text-sm font-medium text-[#141E18] hover:border-[#14532D] focus:outline-none focus:ring-2 focus:ring-[#14532D]/20 focus:border-[#14532D]"
+          />
+          {availableDates.length > 1 && (
+            <>
+              <label htmlFor="summary-day-select" className="sr-only">
+                Atalho de dias com registro
+              </label>
+              <select
+                id="summary-day-select"
+                value={availableDates.includes(activeDate) ? activeDate : ''}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setSelectedDate(e.target.value);
+                    setConfirmingClose(false);
+                  }
+                }}
+                className="h-11 px-3 rounded-xl border border-[#D4DDD7] bg-white text-sm font-medium text-[#141E18] hover:border-[#14532D] focus:outline-none focus:ring-2 focus:ring-[#14532D]/20 focus:border-[#14532D]"
+              >
+                {!availableDates.includes(activeDate) && (
+                  <option value="">{formatBrDate(activeDate)} (sem registros)</option>
+                )}
+                {availableDates.map((d) => (
+                  <option key={d} value={d}>
+                    {d === todayDate ? `Dia atual (${formatBrDate(d)})` : formatBrDate(d)}
+                    {closureByDate.get(d)?.closed ? ' · Encerrado' : ''}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
         </div>
       </div>
 
@@ -263,40 +292,54 @@ export function SummaryView({
                 </button>
               </div>
             </div>
-          ) : isTodaySelected ? (
+          ) : (
             <div key="summary-open-actions" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <p className="text-sm text-[#526056]">
-                Quando terminar todas as refeições, encerre o dia para consolidar o saldo e ajustar os próximos dias.
+                {isTodaySelected
+                  ? 'Você pode editar os pratos de hoje ou encerrar o dia para consolidar o saldo e ajustar os próximos dias.'
+                  : `Dia ${formatBrDate(activeDate)} em aberto. Você pode editar os pratos deste dia ou encerrá-lo quando terminar.`}
               </p>
-              {confirmingClose ? (
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={closingDay}
-                    onClick={handleConfirmClose}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] whitespace-nowrap"
-                  >
-                    {closingDay ? 'Encerrando...' : 'Confirmar encerramento'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingClose(false)}
-                    className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D4DDD7] bg-white text-sm font-medium text-[#1F2D24] hover:bg-[#E9EFEA] whitespace-nowrap"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              ) : (
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setConfirmingClose(true)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border-2 border-[#14532D] text-[#14532D] bg-white hover:bg-[#14532D] hover:text-white text-sm font-semibold whitespace-nowrap shrink-0"
+                  disabled={closingDay}
+                  onClick={() => onEditDay(activeDate)}
+                  data-testid="summary-edit-day-button"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D4DDD7] bg-white text-[#1F2D24] text-sm font-semibold hover:bg-[#E4EFE7] hover:border-[#14532D] hover:text-[#14532D] inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  Encerrar o dia agora
+                  <Pencil className="w-4 h-4" aria-hidden="true" />
+                  <span>Editar pratos deste dia</span>
                 </button>
-              )}
+                {confirmingClose ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={closingDay}
+                      onClick={handleConfirmClose}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] whitespace-nowrap"
+                    >
+                      {closingDay ? 'Encerrando...' : 'Confirmar encerramento'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingClose(false)}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D4DDD7] bg-white text-sm font-medium text-[#1F2D24] hover:bg-[#E9EFEA] whitespace-nowrap"
+                    >
+                      Cancelar
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingClose(true)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl border-2 border-[#14532D] text-[#14532D] bg-white hover:bg-[#14532D] hover:text-white text-sm font-semibold whitespace-nowrap"
+                  >
+                    Encerrar o dia agora
+                  </button>
+                )}
+              </div>
             </div>
-          ) : null}
+          )}
         </div>
       </section>
 
@@ -389,20 +432,43 @@ export function SummaryView({
           </div>
 
           {dayMeals.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#D4DDD7] bg-[#F7F9F7] p-8 text-center text-sm text-[#526056]">
-              Nenhuma refeição registrada em {isTodaySelected ? 'hoje' : formatBrDate(activeDate)}.
+            <div className="rounded-xl border border-dashed border-[#D4DDD7] bg-[#F7F9F7] p-8 text-center space-y-3">
+              <p className="text-sm text-[#526056]">
+                Nenhuma refeição registrada em {isTodaySelected ? 'hoje' : formatBrDate(activeDate)}.
+              </p>
+              <button
+                type="button"
+                disabled={closingDay}
+                onClick={() => onEditDay(activeDate)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] inline-flex items-center gap-1.5"
+              >
+                <Pencil className="w-4 h-4" aria-hidden="true" />
+                <span>Adicionar pratos neste dia</span>
+              </button>
             </div>
           ) : (
             <div className="divide-y divide-[#EEF2EF]">
               {dayMeals.map((meal) => (
                 <div key={meal.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
-                  <div className="flex items-baseline justify-between gap-3">
+                  <div className="flex items-center justify-between gap-3">
                     <h3 className="text-base font-semibold text-[#141E18]">
                       {meal.label}
                     </h3>
-                    <span className="font-mono tabular-nums text-sm font-semibold text-[#14532D] whitespace-nowrap">
-                      {Math.round(meal.totalKcal)} kcal
-                    </span>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="font-mono tabular-nums text-sm font-semibold text-[#14532D] whitespace-nowrap">
+                        {Math.round(meal.totalKcal)} kcal
+                      </span>
+                      <button
+                        type="button"
+                        disabled={closingDay}
+                        onClick={() => onEditMeal(activeDate, meal)}
+                        aria-label={`Editar ${meal.label} de ${formatBrDate(activeDate)}`}
+                        className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D4DDD7] bg-white text-xs font-semibold text-[#1F2D24] hover:bg-[#E4EFE7] hover:border-[#14532D] hover:text-[#14532D] inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Editar</span>
+                      </button>
+                    </div>
                   </div>
                   <p className="text-sm text-[#526056] leading-relaxed">
                     {meal.items.length > 0

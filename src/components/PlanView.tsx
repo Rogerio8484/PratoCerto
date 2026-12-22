@@ -1,22 +1,33 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Download,
+  FileJson,
+  Globe,
   RotateCcw,
   Save,
+  Upload,
 } from 'lucide-react';
 import type { ActivityLevel, BiologicalSex, PlanMetrics, UserProfile } from '../types';
 import {
   calculatePlanMetrics,
+  getBrowserTimeZone,
   MANUAL_KCAL_MAX,
   MANUAL_KCAL_MIN,
+  TIMEZONE_OPTIONS,
 } from '../utils/nutrition';
 
 interface PlanViewProps {
   profile: UserProfile;
   plan: PlanMetrics;
+  userTimeZone: string;
+  localClockText: string;
+  localTodayDate: string;
   onSetManualKcal: (kcal: number | null) => Promise<void>;
+  onUpdateTimezone: (timezone: string) => Promise<void>;
+  onRestoreBackup: (backupPayload: unknown) => Promise<void>;
   onSaveProfile: (data: {
     name: string;
     heightCm: number;
@@ -30,10 +41,21 @@ interface PlanViewProps {
   saving: boolean;
 }
 
+function formatFullBrDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-');
+  if (!y || !m || !d) return isoDate;
+  return `${d}/${m}/${y}`;
+}
+
 export function PlanView({
   profile,
   plan,
+  userTimeZone,
+  localClockText,
+  localTodayDate,
   onSetManualKcal,
+  onUpdateTimezone,
+  onRestoreBackup,
   onSaveProfile,
   saving,
 }: PlanViewProps) {
@@ -55,6 +77,103 @@ export function PlanView({
   const [activityLevel, setActivityLevel] = useState<ActivityLevel>(profile.activityLevel);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
+
+  // Regional timezone state
+  const [tzFeedback, setTzFeedback] = useState<string | null>(null);
+
+  // Backup restore state
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<{
+    payload: unknown;
+    fileName: string;
+    profileName: string;
+    mealsCount: number;
+    weightsCount: number;
+    closuresCount: number;
+  } | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreFeedback, setRestoreFeedback] = useState<string | null>(null);
+
+  const browserTz = useMemo(() => getBrowserTimeZone(), []);
+  const timezoneOptions = useMemo(() => {
+    const list = [...TIMEZONE_OPTIONS];
+    if (!list.some((o) => o.id === browserTz)) {
+      list.unshift({
+        id: browserTz,
+        label: `Região detectada (${browserTz})`,
+        shortLabel: browserTz,
+      });
+    }
+    if (!list.some((o) => o.id === userTimeZone)) {
+      list.unshift({
+        id: userTimeZone,
+        label: userTimeZone,
+        shortLabel: userTimeZone,
+      });
+    }
+    return list;
+  }, [browserTz, userTimeZone]);
+
+  async function handleTimezoneChange(nextTz: string) {
+    setTzFeedback(null);
+    await onUpdateTimezone(nextTz);
+    setTzFeedback('Relógio e fuso horário atualizados para a sua região.');
+  }
+
+  async function handleBackupFilePicked(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoreError(null);
+    setRestoreFeedback(null);
+
+    if (file.size > 2 * 1024 * 1024) {
+      setRestoreError('O arquivo excede o tamanho máximo permitido (2 MB).');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        parsed.format !== 'pratocerto-backup' ||
+        parsed.version !== 1 ||
+        !parsed.profile ||
+        typeof parsed.profile !== 'object'
+      ) {
+        setRestoreError('Arquivo inválido. Selecione um backup .json baixado pelo PratoCerto.');
+        return;
+      }
+      const pObj = parsed.profile as Record<string, unknown>;
+      setPendingBackup({
+        payload: parsed,
+        fileName: file.name,
+        profileName: typeof pObj.name === 'string' && pObj.name.trim() ? pObj.name.trim() : 'Usuário',
+        mealsCount: Array.isArray(parsed.meals) ? parsed.meals.length : 0,
+        weightsCount: Array.isArray(parsed.weights) ? parsed.weights.length : 0,
+        closuresCount: Array.isArray(parsed.closures) ? parsed.closures.length : 0,
+      });
+    } catch {
+      setRestoreError('Não foi possível ler este arquivo. Verifique se é um arquivo .json válido do PratoCerto.');
+    }
+  }
+
+  async function handleConfirmRestore() {
+    if (!pendingBackup) return;
+    setRestoreError(null);
+    setRestoreFeedback(null);
+    try {
+      await onRestoreBackup(pendingBackup.payload);
+      setRestoreFeedback(
+        `Backup "${pendingBackup.fileName}" restaurado com sucesso! Todos os seus dados foram recuperados para continuar o programa.`
+      );
+      setPendingBackup(null);
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'Erro ao restaurar o backup.');
+    }
+  }
 
   useEffect(() => {
     setManualInput(String(profile.manualDailyKcal ?? plan.autoDailyKcal));
@@ -329,26 +448,193 @@ export function PlanView({
           </form>
         </section>
 
-        {/* Right column: CSV Backup & Profile Summary */}
+        {/* Right column: Regional Clock, Backup & Restore, Profile Summary */}
         <div className="lg:col-span-5 space-y-6">
-          {/* Backup CSV card */}
+          {/* Regional Clock & Midnight Auto-Close Card */}
+          <section
+            id="plan-timezone-section"
+            className="bg-white border border-[#E2E8E3] rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#EEF2EF] pb-3.5">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#141E18] flex items-center gap-2">
+                  <Clock className="w-5 h-5 text-[#14532D] shrink-0" aria-hidden="true" />
+                  <span>Relógio da sua região</span>
+                </h2>
+                <p className="text-xs text-[#526056] mt-1 leading-relaxed">
+                  Às <strong>00:00</strong> deste horário, o dia atual é encerrado automaticamente e o próximo dia é iniciado.
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <p
+                  data-testid="plan-live-clock"
+                  className="font-mono tabular-nums text-xl font-bold text-[#14532D]"
+                >
+                  {localClockText}
+                </p>
+                <p className="font-mono tabular-nums text-xs text-[#526056]">
+                  {formatFullBrDate(localTodayDate)}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="plan-timezone-select"
+                  className="block text-xs font-medium text-[#526056] mb-1.5"
+                >
+                  Fuso horário / região
+                </label>
+                <select
+                  id="plan-timezone-select"
+                  data-testid="plan-timezone-select"
+                  value={userTimeZone}
+                  disabled={saving}
+                  onChange={(e) => handleTimezoneChange(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-[#D4DDD7] bg-white text-sm font-medium text-[#141E18] hover:border-[#14532D] focus:outline-none focus:ring-2 focus:ring-[#14532D]/20 focus:border-[#14532D]"
+                >
+                  {timezoneOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {userTimeZone !== browserTz && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleTimezoneChange(browserTz)}
+                  className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DDD7] bg-[#F7F9F7] hover:bg-[#E4EFE7] hover:border-[#14532D] text-xs font-semibold text-[#14532D] inline-flex items-center justify-center gap-1.5"
+                >
+                  <Globe className="w-4 h-4" aria-hidden="true" />
+                  <span>Usar região automática do dispositivo ({browserTz})</span>
+                </button>
+              )}
+
+              {tzFeedback && (
+                <p
+                  role="status"
+                  className="text-xs text-[#14532D] bg-[#F2F7F3] border border-[#D4E4D8] rounded-xl px-3 py-2 flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{tzFeedback}</span>
+                </p>
+              )}
+            </div>
+          </section>
+
+          {/* Complete Backup & Restore card */}
           <section className="bg-white border border-[#E2E8E3] rounded-2xl p-6 space-y-4">
             <div>
-              <h2 className="font-display text-lg font-bold text-[#141E18]">
-                Backup externo em CSV
+              <h2 className="font-display text-lg font-bold text-[#141E18] flex items-center gap-2">
+                <FileJson className="w-5 h-5 text-[#14532D] shrink-0" aria-hidden="true" />
+                <span>Backup e restauração</span>
               </h2>
               <p className="text-xs text-[#526056] mt-1 leading-relaxed">
-                Exporte todos os seus dados salvos no banco SQLite local (perfil, refeições detalhadas, fechamentos diários e histórico de peso) em um arquivo CSV compatível com Excel e Google Planilhas.
+                Baixe um backup completo com seu perfil, refeições, fechamentos e histórico de peso. Você pode carregar esse arquivo a qualquer momento para recuperar seus dados e continuar o programa.
               </p>
             </div>
-            <a
-              href="/api/export/csv"
-              download
-              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1F2D24] text-white text-sm font-semibold hover:bg-[#2F4136] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Exportar dados em CSV</span>
-            </a>
+
+            <div className="space-y-2.5">
+              <a
+                href={`/api/backup/export?tz=${encodeURIComponent(userTimeZone)}`}
+                download
+                data-testid="download-json-backup-link"
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] hover:shadow-sm inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>Baixar backup completo (.json)</span>
+              </a>
+
+              <input
+                ref={restoreInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleBackupFilePicked}
+                data-testid="plan-restore-input"
+                className="sr-only"
+                aria-label="Selecionar arquivo de backup JSON para restaurar"
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => restoreInputRef.current?.click()}
+                data-testid="plan-restore-button"
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border-2 border-[#14532D] bg-white text-[#14532D] text-sm font-semibold hover:bg-[#E4EFE7] hover:shadow-sm inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>Restaurar backup (.json)</span>
+              </button>
+
+              {pendingBackup && (
+                <div
+                  data-testid="restore-confirm-box"
+                  className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] p-4 space-y-3"
+                >
+                  <div className="space-y-1 text-xs text-[#78350F]">
+                    <p className="font-semibold text-sm">Confirmar restauração do backup?</p>
+                    <p>
+                      Arquivo: <strong>{pendingBackup.fileName}</strong>
+                    </p>
+                    <p>
+                      Perfil: <strong>{pendingBackup.profileName}</strong> · {pendingBackup.mealsCount} refeições · {pendingBackup.closuresCount} fechamentos · {pendingBackup.weightsCount} pesagens
+                    </p>
+                    <p>
+                      Os dados atuais serão substituídos pelos dados deste arquivo para continuar de onde parou.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleConfirmRestore}
+                      data-testid="confirm-restore-button"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#14532D] text-white text-xs font-semibold hover:bg-[#166534]"
+                    >
+                      {saving ? 'Restaurando...' : 'Confirmar e continuar programa'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingBackup(null)}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DDD7] bg-white text-xs font-medium text-[#1F2D24] hover:bg-[#E9EFEA]"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {restoreError && (
+                <p role="alert" className="text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-3 py-2">
+                  {restoreError}
+                </p>
+              )}
+
+              {restoreFeedback && (
+                <p
+                  role="status"
+                  data-testid="restore-success-banner"
+                  className="text-xs text-[#14532D] bg-[#F2F7F3] border border-[#D4E4D8] rounded-xl px-3 py-2 flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{restoreFeedback}</span>
+                </p>
+              )}
+
+              <div className="pt-2 border-t border-[#EEF2EF]">
+                <a
+                  href={`/api/export/csv?tz=${encodeURIComponent(userTimeZone)}`}
+                  download
+                  className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#1F2D24] text-white text-xs font-semibold hover:bg-[#2F4136] inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  <span>Exportar planilha em CSV (Excel)</span>
+                </a>
+              </div>
+            </div>
           </section>
 
           {/* Edit personal data */}

@@ -7,6 +7,11 @@ import {
   calculatePlanMetrics,
   computeDayClosureAndAdjustment,
   computeDayConsumption,
+  findUnclosedPastDates,
+  formatTimeInTimeZone,
+  getIsoDateInTimeZone,
+  getMsUntilNextMidnightInTimeZone,
+  isValidTimeZone,
 } from './nutrition';
 import type { MealLog, UserProfile } from '../types';
 
@@ -128,4 +133,43 @@ test('addDaysToIsoDate advances dates across month and year boundaries without d
   assert.equal(addDaysToIsoDate('2026-12-31', 1), '2027-01-01');
   assert.equal(addDaysToIsoDate('2026-02-28', 1), '2026-03-01');
   assert.equal(addDaysToIsoDate('2026-03-01', -1), '2026-02-28');
+});
+
+test('regional timezone helpers format local date, clock, and ms until midnight accurately', () => {
+  assert.equal(isValidTimeZone('America/Sao_Paulo'), true);
+  assert.equal(isValidTimeZone('Invalid/Zone_XYZ'), false);
+
+  // 02:30 UTC on Dec 22 is 23:30 on Dec 21 in São Paulo (UTC-3) and 22:30 in Manaus (UTC-4)
+  const instant = new Date('2026-12-22T02:30:00Z');
+  assert.equal(getIsoDateInTimeZone('UTC', instant), '2026-12-22');
+  assert.equal(getIsoDateInTimeZone('America/Sao_Paulo', instant), '2026-12-21');
+  assert.equal(getIsoDateInTimeZone('America/Manaus', instant), '2026-12-21');
+  assert.equal(formatTimeInTimeZone('America/Sao_Paulo', instant), '23:30');
+  assert.equal(formatTimeInTimeZone('America/Manaus', instant), '22:30');
+
+  // 30 minutes + 1s buffer remaining until 00:00:01 in São Paulo
+  const msSp = getMsUntilNextMidnightInTimeZone('America/Sao_Paulo', instant);
+  assert.equal(msSp, (30 * 60 + 1) * 1000);
+});
+
+test('findUnclosedPastDates returns chronological past dates with meals or explicit previous day', () => {
+  const result = findUnclosedPastDates(
+    ['2026-12-22', '2026-12-20', '2026-12-19', '2026-12-21'],
+    [
+      { date: '2026-12-19', closed: true },
+      { date: '2026-12-20', closed: false },
+    ],
+    '2026-12-22',
+    '2026-12-21'
+  );
+  assert.deepEqual(result, ['2026-12-20', '2026-12-21']);
+
+  // Also includes previousDate even if it had 0 meals when crossing midnight
+  const midnightZeroMeals = findUnclosedPastDates(
+    [],
+    [],
+    '2026-12-22',
+    '2026-12-21'
+  );
+  assert.deepEqual(midnightZeroMeals, ['2026-12-21']);
 });

@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowRight, Calculator, Scale, Utensils } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ArrowRight, Calculator, Scale, Upload, Utensils } from 'lucide-react';
 import type { ActivityLevel, BiologicalSex, UserProfile } from '../types';
-import { calculatePlanMetrics } from '../utils/nutrition';
+import { calculatePlanMetrics, getBrowserTimeZone } from '../utils/nutrition';
 
 interface OnboardingFormProps {
   onSubmit: (data: {
@@ -13,12 +13,14 @@ interface OnboardingFormProps {
     age: number;
     sex: BiologicalSex;
     activityLevel: ActivityLevel;
+    timezone?: string;
   }) => Promise<void>;
+  onRestoreBackup: (backupPayload: unknown) => Promise<void>;
   saving: boolean;
   error: string | null;
 }
 
-export function OnboardingForm({ onSubmit, saving, error }: OnboardingFormProps) {
+export function OnboardingForm({ onSubmit, onRestoreBackup, saving, error }: OnboardingFormProps) {
   const [name, setName] = useState('');
   const [heightCm, setHeightCm] = useState('172');
   const [currentWeightKg, setCurrentWeightKg] = useState('84');
@@ -28,6 +30,33 @@ export function OnboardingForm({ onSubmit, saving, error }: OnboardingFormProps)
   const [sex, setSex] = useState<BiologicalSex>('masculino');
   const [activityLevel, setActivityLevel] = useState<ActivityLevel>('leve');
   const [localError, setLocalError] = useState<string | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  async function handleRestoreFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLocalError(null);
+    if (file.size > 2 * 1024 * 1024) {
+      setLocalError('O arquivo excede o tamanho máximo permitido (2 MB).');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || parsed.format !== 'pratocerto-backup') {
+        setLocalError('Arquivo inválido. Envie um backup .json gerado pelo PratoCerto.');
+        return;
+      }
+      await onRestoreBackup(parsed);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível ler este backup. Verifique se o arquivo .json está íntegro.'
+      );
+    }
+  }
 
   const previewMetrics = useMemo(() => {
     const h = Number(heightCm);
@@ -105,6 +134,7 @@ export function OnboardingForm({ onSubmit, saving, error }: OnboardingFormProps)
       age: Number.isFinite(ag) && ag >= 14 && ag <= 100 ? ag : 32,
       sex,
       activityLevel,
+      timezone: getBrowserTimeZone(),
     });
   }
 
@@ -193,6 +223,36 @@ export function OnboardingForm({ onSubmit, saving, error }: OnboardingFormProps)
                 <Scale className="w-4 h-4 text-[#166534] mt-1 shrink-0" aria-hidden="true" />
                 <span>Acompanhe o saldo de calorias do dia, a curva de peso e o ajuste automático para os próximos dias.</span>
               </div>
+            </div>
+
+            <div className="bg-white border border-[#E2E8E3] rounded-2xl p-5 space-y-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#141E18]">
+                  Já tem um backup salvo?
+                </h2>
+                <p className="text-xs text-[#526056] mt-0.5 leading-relaxed">
+                  Carregue seu arquivo <strong className="font-mono">.json</strong> do PratoCerto para recuperar todo o seu histórico e continuar o programa de onde parou.
+                </p>
+              </div>
+              <input
+                ref={restoreInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleRestoreFileChange}
+                data-testid="onboarding-restore-input"
+                className="sr-only"
+                aria-label="Restaurar arquivo de backup JSON"
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => restoreInputRef.current?.click()}
+                data-testid="onboarding-restore-button"
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border-2 border-[#14532D] bg-white text-[#14532D] text-sm font-semibold hover:bg-[#E4EFE7] inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>{saving ? 'Restaurando backup...' : 'Restaurar backup (.json)'}</span>
+              </button>
             </div>
           </div>
 

@@ -3,6 +3,9 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Lock,
   Pencil,
   Plus,
@@ -29,9 +32,11 @@ import type {
 } from '../types';
 import { formatQuantityLabel, MEAL_TYPE_META } from '../data/foods';
 import {
+  addDaysToIsoDate,
   calculateMacrosForCalories,
   computeDayConsumption,
   computeMealTargetKcal,
+  getTimeZoneShortLabel,
 } from '../utils/nutrition';
 
 interface TodayViewProps {
@@ -39,6 +44,8 @@ interface TodayViewProps {
   plan: PlanMetrics;
   todayDate: string;
   realTodayDate: string;
+  userTimeZone: string;
+  localClockText: string;
   todayMeals: MealLog[];
   closures: DailyClosure[];
   todayClosure: DailyClosure | undefined;
@@ -47,7 +54,9 @@ interface TodayViewProps {
   onCloseDay: () => Promise<void>;
   onReopenDay: () => Promise<void>;
   onNextDay: () => void;
+  onSelectDate: (isoDate: string) => void;
   onReturnToToday: () => void;
+  onOpenTimezoneSettings: () => void;
   closingDay: boolean;
 }
 
@@ -63,6 +72,8 @@ export function TodayView({
   plan,
   todayDate,
   realTodayDate,
+  userTimeZone,
+  localClockText,
   todayMeals,
   closures,
   todayClosure,
@@ -71,11 +82,15 @@ export function TodayView({
   onCloseDay,
   onReopenDay,
   onNextDay,
+  onSelectDate,
   onReturnToToday,
+  onOpenTimezoneSettings,
   closingDay,
 }: TodayViewProps) {
   const [confirmingClose, setConfirmingClose] = useState(false);
   const isDifferentDay = todayDate !== realTodayDate;
+  const isPastDay = todayDate < realTodayDate;
+  const tzShortLabel = getTimeZoneShortLabel(userTimeZone);
 
   const isClosed = Boolean(todayClosure?.closed);
   const dailyTarget = todayClosure?.closed ? todayClosure.targetKcal : plan.effectiveDailyKcal;
@@ -120,28 +135,93 @@ export function TodayView({
   return (
     <div className="space-y-8">
       {/* Top Hero Calorie & Macro Balance */}
-      <section className="bg-white border border-[#E2E8E3] rounded-2xl p-6 sm:p-8">
+      <section className="bg-white border border-[#E2E8E3] rounded-2xl p-6 sm:p-8 space-y-6">
+        {/* Any-Day Date Selector + Regional Clock Strip */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-[#EEF2EF]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-[#526056]">
+            <span>
+              Olá, <strong className="font-semibold text-[#141E18]">{profile.name}</strong>
+            </span>
+            <span aria-hidden="true" className="text-[#C6D2C9]">·</span>
+            <button
+              type="button"
+              onClick={onOpenTimezoneSettings}
+              data-testid="regional-clock-button"
+              title="Alterar região do relógio"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F7F9F7] border border-[#E2E8E3] hover:bg-[#E4EFE7] hover:border-[#14532D] text-[#1F2D24] text-xs font-medium"
+            >
+              <Clock className="w-3.5 h-3.5 text-[#14532D]" aria-hidden="true" />
+              <span className="font-mono tabular-nums font-semibold">{localClockText}</span>
+              <span className="text-[#526056]">({tzShortLabel})</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-[#526056] hidden sm:inline">
+              Ver / editar dia:
+            </span>
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onSelectDate(addDaysToIsoDate(todayDate, -1))}
+                aria-label="Dia anterior"
+                data-testid="prev-day-button"
+                className="min-h-[40px] min-w-[40px] rounded-xl border border-[#D4DDD7] bg-white text-[#1F2D24] hover:bg-[#E4EFE7] hover:border-[#14532D] hover:text-[#14532D] inline-flex items-center justify-center"
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <label htmlFor="today-date-picker" className="sr-only">
+                Escolher data para visualizar ou editar pratos
+              </label>
+              <input
+                id="today-date-picker"
+                data-testid="today-date-picker"
+                type="date"
+                value={todayDate}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    onSelectDate(e.target.value);
+                    setConfirmingClose(false);
+                  }
+                }}
+                className="h-[40px] px-3 rounded-xl border border-[#D4DDD7] bg-white font-mono tabular-nums text-sm font-medium text-[#141E18] hover:border-[#14532D] focus:outline-none focus:ring-2 focus:ring-[#14532D]/20 focus:border-[#14532D]"
+              />
+              <button
+                type="button"
+                onClick={() => onSelectDate(addDaysToIsoDate(todayDate, 1))}
+                aria-label="Próximo dia"
+                data-testid="next-day-nav-button"
+                className="min-h-[40px] min-w-[40px] rounded-xl border border-[#D4DDD7] bg-white text-[#1F2D24] hover:bg-[#E4EFE7] hover:border-[#14532D] hover:text-[#14532D] inline-flex items-center justify-center"
+              >
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            {isDifferentDay && (
+              <button
+                type="button"
+                onClick={onReturnToToday}
+                data-testid="return-today-button"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#14532D] bg-[#F2F7F3] hover:bg-[#DCECE0] text-xs font-semibold text-[#14532D] whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Hoje ({formatShortBrDate(realTodayDate)})</span>
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Primary metric: Remaining calories */}
           <div className="lg:col-span-7 space-y-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <div className="flex flex-wrap items-center gap-2 text-sm text-[#526056]">
-                  <span>
-                    Olá, <strong className="font-semibold text-[#141E18]">{profile.name}</strong> ·{' '}
-                    {isDifferentDay ? `Dia ${formatShortBrDate(todayDate)}` : `Hoje (${formatShortBrDate(todayDate)})`}
-                  </span>
-                  {isDifferentDay && (
-                    <button
-                      type="button"
-                      onClick={onReturnToToday}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D4DDD7] bg-[#F7F9F7] hover:bg-[#E4EFE7] hover:border-[#14532D] text-xs font-semibold text-[#14532D]"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Voltar para hoje</span>
-                    </button>
-                  )}
-                </div>
+                <p className="text-sm text-[#526056]">
+                  {isDifferentDay
+                    ? isPastDay
+                      ? `Dia anterior · ${formatShortBrDate(todayDate)}`
+                      : `Dia futuro · ${formatShortBrDate(todayDate)}`
+                    : `Hoje · ${formatShortBrDate(todayDate)}`}
+                </p>
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#141E18] mt-1">
                   {isOverDailyTarget
                     ? isDifferentDay
@@ -178,7 +258,7 @@ export function TodayView({
                 </span>
                 <span className="hidden sm:inline" aria-hidden="true">·</span>
                 <span>
-                  Meta de hoje:{' '}
+                  {isDifferentDay ? `Meta de ${formatShortBrDate(todayDate)}:` : 'Meta de hoje:'}{' '}
                   <strong className="font-mono tabular-nums text-[#141E18]">
                     {dailyTarget} kcal
                   </strong>
@@ -350,13 +430,26 @@ export function TodayView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* 4 Planned Meals */}
         <section className="lg:col-span-8 space-y-4">
-          <div className="flex items-baseline justify-between gap-4">
-            <h2 className="font-display text-xl font-bold text-[#141E18]">
-              Refeições de hoje
-            </h2>
-            <span className="text-xs text-[#526056]">
-              Quantidades em colheres, conchas, porções e unidades
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-bold text-[#141E18]">
+                {isDifferentDay ? `Refeições de ${formatShortBrDate(todayDate)}` : 'Refeições de hoje'}
+              </h2>
+              <span className="text-xs text-[#526056]">
+                Quantidades em colheres, conchas, porções e unidades
+              </span>
+            </div>
+            {isClosed && (
+              <button
+                type="button"
+                disabled={closingDay}
+                onClick={onReopenDay}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-[#14532D] bg-[#F2F7F3] text-[#14532D] text-xs font-semibold hover:bg-[#DCECE0] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Editar pratos deste dia</span>
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

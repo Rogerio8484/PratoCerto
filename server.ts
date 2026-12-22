@@ -10,7 +10,10 @@ import {
   calculatePlanMetrics,
   computeDayClosureAndAdjustment,
   computeDayConsumption,
-  getTodayIsoDate,
+  DEFAULT_TIMEZONE,
+  findUnclosedPastDates,
+  getIsoDateInTimeZone,
+  isValidTimeZone,
   MANUAL_KCAL_MAX,
   MANUAL_KCAL_MIN,
 } from './src/utils/nutrition.ts';
@@ -26,6 +29,7 @@ import type {
   MealLog,
   MealType,
   PlateItem,
+  PratoCertoBackupPayload,
   UserProfile,
   WeightEntry,
 } from './src/types.ts';
@@ -132,6 +136,7 @@ db.exec(`
     manual_daily_kcal INTEGER,
     daily_adjustment_kcal INTEGER NOT NULL DEFAULT 0,
     adjustment_days_remaining INTEGER NOT NULL DEFAULT 0,
+    timezone TEXT NOT NULL DEFAULT 'America/Sao_Paulo',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -182,6 +187,16 @@ db.exec(`
   );
 `);
 
+// Safe migration for existing SQLite databases created before timezone support
+try {
+  const profileColumns = db.prepare('PRAGMA table_info(profile)').all() as Array<{ name: string }>;
+  if (!profileColumns.some((col) => col.name === 'timezone')) {
+    db.exec(`ALTER TABLE profile ADD COLUMN timezone TEXT NOT NULL DEFAULT '${DEFAULT_TIMEZONE}'`);
+  }
+} catch {
+  // Column already exists
+}
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_MEAL_TYPES = new Set<MealType>([
   'cafe',
@@ -216,6 +231,7 @@ interface ProfileRow {
   manual_daily_kcal: number | null;
   daily_adjustment_kcal: number;
   adjustment_days_remaining: number;
+  timezone?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -282,6 +298,7 @@ function mapProfile(row: ProfileRow | undefined): UserProfile | null {
     manualDailyKcal: row.manual_daily_kcal,
     dailyAdjustmentKcal: row.daily_adjustment_kcal,
     adjustmentDaysRemaining: row.adjustment_days_remaining,
+    timezone: isValidTimeZone(row.timezone) ? row.timezone : DEFAULT_TIMEZONE,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -351,7 +368,20 @@ function mapCustomFood(row: CustomFoodRow): FoodItem {
   };
 }
 
-function readFullState(): AppStatePayload {
+function resolveEffectiveTimeZone(overrideTz?: unknown): string {
+  if (isValidTimeZone(overrideTz)) {
+    return overrideTz;
+  }
+  const profileRow = db.prepare('SELECT timezone FROM profile WHERE id = 1').get() as
+    | { timezone?: string | null }
+    | undefined;
+  if (isValidTimeZone(profileRow?.timezone)) {
+    return profileRow.timezone;
+  }
+  return DEFAULT_TIMEZONE;
+}
+
+function readFullState(overrideTz?: unknown): AppStatePayload {
   const profileRow = db.prepare('SELECT * FROM profile WHERE id = 1').get() as ProfileRow | undefined;
   const mealRows = db
     .prepare('SELECT * FROM meals ORDER BY date DESC, id ASC')
@@ -366,14 +396,68 @@ function readFullState(): AppStatePayload {
     .prepare('SELECT * FROM custom_foods ORDER BY created_at DESC')
     .all() as CustomFoodRow[];
 
+  const profile = mapProfile(profileRow);
+  const effectiveTz = isValidTimeZone(overrideTz)
+    ? overrideTz
+    : profile?.timezone && isValidTimeZone(profile.timezone)
+      ? profile.timezone
+      : DEFAULT_TIMEZONE;
+
   return {
-    profile: mapProfile(profileRow),
-    todayDate: getTodayIsoDate(),
+    profile,
+    todayDate: getIsoDateInTimeZone(effectiveTz),
     meals: mealRows.map(mapMeal),
     closures: closureRows.map(mapClosure),
     weights: weightRows.map(mapWeight),
     customFoods: customFoodRows.map(mapCustomFood),
   };
+}
+
+function closeSingleDate(date: string): boolean {
+  const profileRow = db.prepare('SELECT * FROM profile WHERE id = 1').get() as
+    | ProfileRow
+    | undefined;
+  const profile = mapProfile(profileRow);
+  if (!profile) return false;
+
+  const plan = calculatePlanMetrics(profile);
+  const dayMeals = (
+    db.prepare('SELECT * FROM meals WHERE date = ?').all(date) as MealRow[]
+  ).map(mapMeal);
+  const consumption = computeDayConsumption(plan.effectiveDailyKcal, dayMeals);
+  const closure = computeDayClosureAndAdjustment(
+    plan.effectiveDailyKcal,
+    consumption.consumedKcal,
+    plan.minRecommendedKcal
+  );
+  const nowIso = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO daily_closures (date, target_kcal, consumed_kcal, balance_kcal, adjustment_for_next_days_kcal, closed, closed_at)
+    VALUES (?, ?, ?, ?, ?, 1, ?)
+    ON CONFLICT(date) DO UPDATE SET
+      target_kcal = excluded.target_kcal,
+      consumed_kcal = excluded.consumed_kcal,
+      balance_kcal = excluded.balance_kcal,
+      adjustment_for_next_days_kcal = excluded.adjustment_for_next_days_kcal,
+      closed = 1,
+      closed_at = excluded.closed_at
+  `).run(
+    date,
+    plan.effectiveDailyKcal,
+    consumption.consumedKcal,
+    closure.balanceKcal,
+    closure.adjustmentForNextDaysKcal,
+    nowIso
+  );
+
+  db.prepare(`
+    UPDATE profile
+    SET daily_adjustment_kcal = ?, adjustment_days_remaining = ?, updated_at = ?
+    WHERE id = 1
+  `).run(closure.adjustmentForNextDaysKcal, closure.adjustmentDays, nowIso);
+
+  return true;
 }
 
 function isDateClosed(date: string): boolean {
@@ -468,12 +552,13 @@ function syncLatestWeightToProfile() {
 
 function createApp() {
   const app = express();
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   // GET full application state
-  app.get('/api/state', (_req, res) => {
+  app.get('/api/state', (req, res) => {
     try {
-      res.json(readFullState());
+      const tz = typeof req.query.tz === 'string' ? req.query.tz : undefined;
+      res.json(readFullState(tz));
     } catch (err) {
       console.error('Error reading state:', err);
       res.status(500).json({ error: 'Erro ao carregar dados locais.' });
@@ -489,11 +574,12 @@ function createApp() {
       }
 
       const now = new Date();
-      const isoToday = getTodayIsoDate(now);
+      const tz = resolveEffectiveTimeZone();
+      const isoToday = getIsoDateInTimeZone(tz, now);
       const dayMinus = (days: number) => {
         const d = new Date(now);
         d.setDate(d.getDate() - days);
-        return getTodayIsoDate(d);
+        return getIsoDateInTimeZone(tz, d);
       };
 
       const nowIso = now.toISOString();
@@ -633,18 +719,23 @@ function createApp() {
       }
 
       const nowIso = new Date().toISOString();
-      const today = getTodayIsoDate();
       const existing = db.prepare('SELECT * FROM profile WHERE id = 1').get() as
         | ProfileRow
         | undefined;
+      const resolvedTimezone = isValidTimeZone(body.timezone)
+        ? body.timezone
+        : isValidTimeZone(existing?.timezone)
+          ? existing.timezone
+          : DEFAULT_TIMEZONE;
+      const today = getIsoDateInTimeZone(resolvedTimezone);
 
       if (!existing) {
         db.prepare(`
           INSERT INTO profile (
             id, name, height_cm, current_weight_kg, start_weight_kg, target_weight_kg,
             timeframe_weeks, age, sex, activity_level, manual_daily_kcal,
-            daily_adjustment_kcal, adjustment_days_remaining, created_at, updated_at
-          ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, ?)
+            daily_adjustment_kcal, adjustment_days_remaining, timezone, created_at, updated_at
+          ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, ?, ?)
         `).run(
           name,
           heightCm,
@@ -655,6 +746,7 @@ function createApp() {
           age,
           sex,
           activityLevel,
+          resolvedTimezone,
           nowIso,
           nowIso
         );
@@ -669,7 +761,7 @@ function createApp() {
         db.prepare(`
           UPDATE profile
           SET name = ?, height_cm = ?, current_weight_kg = ?, target_weight_kg = ?,
-              timeframe_weeks = ?, age = ?, sex = ?, activity_level = ?, updated_at = ?
+              timeframe_weeks = ?, age = ?, sex = ?, activity_level = ?, timezone = ?, updated_at = ?
           WHERE id = 1
         `).run(
           name,
@@ -680,14 +772,37 @@ function createApp() {
           age,
           sex,
           activityLevel,
+          resolvedTimezone,
           nowIso
         );
       }
 
-      res.json(readFullState());
+      res.json(readFullState(resolvedTimezone));
     } catch (err) {
       console.error('Error saving profile:', err);
       res.status(500).json({ error: 'Erro ao salvar perfil.' });
+    }
+  });
+
+  // Update user regional timezone
+  app.patch('/api/profile/timezone', (req, res) => {
+    try {
+      const rawTz = req.body?.timezone;
+      if (!isValidTimeZone(rawTz)) {
+        return res.status(400).json({ error: 'Fuso horário inválido.' });
+      }
+      const existing = db.prepare('SELECT id FROM profile WHERE id = 1').get();
+      if (!existing) {
+        return res.status(400).json({ error: 'Cadastre seu perfil primeiro.' });
+      }
+      db.prepare('UPDATE profile SET timezone = ?, updated_at = ? WHERE id = 1').run(
+        rawTz,
+        new Date().toISOString()
+      );
+      res.json(readFullState(rawTz));
+    } catch (err) {
+      console.error('Error updating timezone:', err);
+      res.status(500).json({ error: 'Erro ao atualizar região do relógio.' });
     }
   });
 
@@ -727,7 +842,7 @@ function createApp() {
       const body = req.body ?? {};
       const date = typeof body.date === 'string' && ISO_DATE_RE.test(body.date)
         ? body.date
-        : getTodayIsoDate();
+        : getIsoDateInTimeZone(resolveEffectiveTimeZone());
       const mealType: MealType = VALID_MEAL_TYPES.has(body.mealType)
         ? body.mealType
         : 'fora_do_plano';
@@ -857,6 +972,54 @@ function createApp() {
     }
   });
 
+  // Auto-close past open days at midnight (00:00) in user's regional timezone
+  app.post('/api/days/auto-close', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const tz = resolveEffectiveTimeZone(body.timezone);
+      const todayDate =
+        typeof body.todayDate === 'string' && ISO_DATE_RE.test(body.todayDate)
+          ? body.todayDate
+          : getIsoDateInTimeZone(tz);
+      const previousDate =
+        typeof body.previousDate === 'string' &&
+        ISO_DATE_RE.test(body.previousDate) &&
+        body.previousDate < todayDate
+          ? body.previousDate
+          : undefined;
+
+      const profileRow = db.prepare('SELECT id FROM profile WHERE id = 1').get();
+      if (!profileRow) {
+        return res.json({ ...readFullState(tz), autoClosedDates: [] });
+      }
+
+      const mealDates = (
+        db.prepare('SELECT DISTINCT date FROM meals WHERE date < ?').all(todayDate) as Array<{
+          date: string;
+        }>
+      ).map((r) => r.date);
+      const closures = (
+        db.prepare('SELECT date, closed FROM daily_closures').all() as Array<{
+          date: string;
+          closed: number;
+        }>
+      ).map((c) => ({ date: c.date, closed: c.closed === 1 }));
+
+      const toClose = findUnclosedPastDates(mealDates, closures, todayDate, previousDate);
+      const autoClosedDates: string[] = [];
+      for (const date of toClose) {
+        if (closeSingleDate(date)) {
+          autoClosedDates.push(date);
+        }
+      }
+
+      res.json({ ...readFullState(tz), autoClosedDates });
+    } catch (err) {
+      console.error('Error auto-closing past days:', err);
+      res.status(500).json({ error: 'Erro ao encerrar automaticamente o dia anterior.' });
+    }
+  });
+
   // Close day, compute deficit/excess, lock edits, and adjust next days calories
   app.post('/api/days/:date/close', (req, res) => {
     try {
@@ -865,50 +1028,10 @@ function createApp() {
         return res.status(400).json({ error: 'Data inválida.' });
       }
 
-      const profileRow = db.prepare('SELECT * FROM profile WHERE id = 1').get() as
-        | ProfileRow
-        | undefined;
-      const profile = mapProfile(profileRow);
-      if (!profile) {
+      const closed = closeSingleDate(date);
+      if (!closed) {
         return res.status(400).json({ error: 'Cadastre seu perfil primeiro.' });
       }
-
-      const plan = calculatePlanMetrics(profile);
-      const dayMeals = (
-        db.prepare('SELECT * FROM meals WHERE date = ?').all(date) as MealRow[]
-      ).map(mapMeal);
-      const consumption = computeDayConsumption(plan.effectiveDailyKcal, dayMeals);
-      const closure = computeDayClosureAndAdjustment(
-        plan.effectiveDailyKcal,
-        consumption.consumedKcal,
-        plan.minRecommendedKcal
-      );
-      const nowIso = new Date().toISOString();
-
-      db.prepare(`
-        INSERT INTO daily_closures (date, target_kcal, consumed_kcal, balance_kcal, adjustment_for_next_days_kcal, closed, closed_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?)
-        ON CONFLICT(date) DO UPDATE SET
-          target_kcal = excluded.target_kcal,
-          consumed_kcal = excluded.consumed_kcal,
-          balance_kcal = excluded.balance_kcal,
-          adjustment_for_next_days_kcal = excluded.adjustment_for_next_days_kcal,
-          closed = 1,
-          closed_at = excluded.closed_at
-      `).run(
-        date,
-        plan.effectiveDailyKcal,
-        consumption.consumedKcal,
-        closure.balanceKcal,
-        closure.adjustmentForNextDaysKcal,
-        nowIso
-      );
-
-      db.prepare(`
-        UPDATE profile
-        SET daily_adjustment_kcal = ?, adjustment_days_remaining = ?, updated_at = ?
-        WHERE id = 1
-      `).run(closure.adjustmentForNextDaysKcal, closure.adjustmentDays, nowIso);
 
       res.json(readFullState());
     } catch (err) {
@@ -964,7 +1087,7 @@ function createApp() {
       const weightKg = Number(body.weightKg);
       const date = typeof body.date === 'string' && ISO_DATE_RE.test(body.date)
         ? body.date
-        : getTodayIsoDate();
+        : getIsoDateInTimeZone(resolveEffectiveTimeZone());
       const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
 
       if (!Number.isFinite(weightKg) || weightKg < 30 || weightKg > 300) {
@@ -1187,10 +1310,429 @@ function createApp() {
     });
   });
 
-  // Export all user data in CSV format for external backup
-  app.get('/api/export/csv', (_req, res) => {
+  // Export complete restorable JSON backup of all user data
+  app.get('/api/backup/export', (req, res) => {
     try {
-      const state = readFullState();
+      const tz = typeof req.query.tz === 'string' ? req.query.tz : undefined;
+      const state = readFullState(tz);
+      const effectiveTz = resolveEffectiveTimeZone(tz);
+      const payload: PratoCertoBackupPayload = {
+        format: 'pratocerto-backup',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        timezone: effectiveTz,
+        profile: state.profile,
+        meals: state.meals,
+        closures: state.closures,
+        weights: state.weights,
+        customFoods: state.customFoods,
+      };
+      const filename = `pratocerto-backup-${state.todayDate}.json`;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(JSON.stringify(payload, null, 2));
+    } catch (err) {
+      console.error('Error exporting JSON backup:', err);
+      res.status(500).json({ error: 'Erro ao gerar arquivo de backup.' });
+    }
+  });
+
+  // Restore complete JSON backup atomically with strict validation
+  app.post('/api/backup/restore', (req, res) => {
+    try {
+      const raw = req.body;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return res.status(400).json({ error: 'Arquivo de backup inválido.' });
+      }
+      const backup = raw as Record<string, unknown>;
+      if (backup.format !== 'pratocerto-backup' || backup.version !== 1) {
+        return res.status(400).json({
+          error: 'Formato de backup não reconhecido. Envie um arquivo .json gerado pelo PratoCerto.',
+        });
+      }
+
+      const rawProfile = backup.profile;
+      if (!rawProfile || typeof rawProfile !== 'object' || Array.isArray(rawProfile)) {
+        return res.status(400).json({
+          error: 'O arquivo de backup não contém um perfil válido para restaurar.',
+        });
+      }
+      const pObj = rawProfile as Record<string, unknown>;
+      const name = typeof pObj.name === 'string' ? pObj.name.trim().slice(0, 80) : '';
+      const heightCm = Number(pObj.heightCm);
+      const currentWeightKg = Number(pObj.currentWeightKg);
+      const startWeightKg = Number(pObj.startWeightKg ?? pObj.currentWeightKg);
+      const targetWeightKg = Number(pObj.targetWeightKg);
+      const timeframeWeeks = Math.round(Number(pObj.timeframeWeeks));
+      const age = Math.round(Number(pObj.age ?? 32));
+      const sex: BiologicalSex = VALID_SEX.has(pObj.sex as BiologicalSex)
+        ? (pObj.sex as BiologicalSex)
+        : 'masculino';
+      const activityLevel: ActivityLevel = VALID_ACTIVITY.has(pObj.activityLevel as ActivityLevel)
+        ? (pObj.activityLevel as ActivityLevel)
+        : 'leve';
+      const timezone = isValidTimeZone(pObj.timezone)
+        ? pObj.timezone
+        : isValidTimeZone(backup.timezone)
+          ? backup.timezone
+          : DEFAULT_TIMEZONE;
+
+      if (
+        !name ||
+        !Number.isFinite(heightCm) || heightCm < 100 || heightCm > 250 ||
+        !Number.isFinite(currentWeightKg) || currentWeightKg < 30 || currentWeightKg > 300 ||
+        !Number.isFinite(startWeightKg) || startWeightKg < 30 || startWeightKg > 300 ||
+        !Number.isFinite(targetWeightKg) || targetWeightKg < 30 || targetWeightKg > 300 ||
+        !Number.isFinite(timeframeWeeks) || timeframeWeeks < 1 || timeframeWeeks > 260 ||
+        !Number.isFinite(age) || age < 14 || age > 100
+      ) {
+        return res.status(400).json({ error: 'Os dados de perfil no backup estão incompletos ou fora do padrão.' });
+      }
+
+      let manualDailyKcal: number | null = null;
+      if (pObj.manualDailyKcal !== null && pObj.manualDailyKcal !== undefined && pObj.manualDailyKcal !== '') {
+        const parsedManual = Math.round(Number(pObj.manualDailyKcal));
+        if (Number.isFinite(parsedManual) && parsedManual >= MANUAL_KCAL_MIN && parsedManual <= MANUAL_KCAL_MAX) {
+          manualDailyKcal = parsedManual;
+        }
+      }
+      const rawAdj = Math.round(Number(pObj.dailyAdjustmentKcal ?? 0));
+      const dailyAdjustmentKcal = Number.isFinite(rawAdj) ? Math.max(-500, Math.min(500, rawAdj)) : 0;
+      const rawAdjDays = Math.round(Number(pObj.adjustmentDaysRemaining ?? 0));
+      const adjustmentDaysRemaining = Number.isFinite(rawAdjDays) ? Math.max(0, Math.min(30, rawAdjDays)) : 0;
+      const nowIso = new Date().toISOString();
+      const profileCreatedAt =
+        typeof pObj.createdAt === 'string' && pObj.createdAt.trim() ? pObj.createdAt.slice(0, 40) : nowIso;
+      const profileUpdatedAt =
+        typeof pObj.updatedAt === 'string' && pObj.updatedAt.trim() ? pObj.updatedAt.slice(0, 40) : nowIso;
+
+      // Validate meals
+      const rawMeals = Array.isArray(backup.meals) ? backup.meals : [];
+      if (rawMeals.length > 5000) {
+        return res.status(400).json({ error: 'O backup excede o limite de 5.000 refeições.' });
+      }
+      const cleanMeals: Array<{
+        date: string;
+        mealType: MealType;
+        label: string;
+        totalKcal: number;
+        proteinG: number;
+        carbsG: number;
+        fatG: number;
+        itemsJson: string;
+        createdAt: string;
+        updatedAt: string;
+      }> = [];
+      for (const m of rawMeals) {
+        if (!m || typeof m !== 'object' || Array.isArray(m)) {
+          return res.status(400).json({ error: 'Refeição inválida encontrada no arquivo de backup.' });
+        }
+        const mObj = m as Record<string, unknown>;
+        if (typeof mObj.date !== 'string' || !ISO_DATE_RE.test(mObj.date)) {
+          return res.status(400).json({ error: 'Data de refeição inválida no arquivo de backup.' });
+        }
+        const mealType: MealType = VALID_MEAL_TYPES.has(mObj.mealType as MealType)
+          ? (mObj.mealType as MealType)
+          : 'fora_do_plano';
+        const label =
+          typeof mObj.label === 'string' && mObj.label.trim()
+            ? mObj.label.trim().slice(0, 80)
+            : MEAL_TYPE_META[mealType].label;
+
+        let items: PlateItem[] = [];
+        let totalKcal = 0;
+        let proteinG = 0;
+        let carbsG = 0;
+        let fatG = 0;
+
+        if (Array.isArray(mObj.items) && mObj.items.length > 0) {
+          const sanitized = sanitizePlateItems(mObj.items);
+          if (!sanitized) {
+            return res.status(400).json({ error: 'Alimentos inválidos encontrados em uma refeição do backup.' });
+          }
+          items = sanitized;
+          const totals = computePlateTotals(items);
+          totalKcal = totals.totalKcal;
+          proteinG = totals.proteinG;
+          carbsG = totals.carbsG;
+          fatG = totals.fatG;
+        } else {
+          const parsedKcal = Number(mObj.totalKcal ?? 0);
+          if (!Number.isFinite(parsedKcal) || parsedKcal < 0 || parsedKcal > 15000) {
+            return res.status(400).json({ error: 'Calorias inválidas em uma refeição do backup.' });
+          }
+          totalKcal = Math.round(parsedKcal);
+          proteinG = Math.max(0, Number(Number(mObj.proteinG ?? 0).toFixed(1)) || 0);
+          carbsG = Math.max(0, Number(Number(mObj.carbsG ?? 0).toFixed(1)) || 0);
+          fatG = Math.max(0, Number(Number(mObj.fatG ?? 0).toFixed(1)) || 0);
+        }
+
+        cleanMeals.push({
+          date: mObj.date,
+          mealType,
+          label,
+          totalKcal,
+          proteinG,
+          carbsG,
+          fatG,
+          itemsJson: JSON.stringify(items),
+          createdAt: typeof mObj.createdAt === 'string' && mObj.createdAt ? mObj.createdAt.slice(0, 40) : nowIso,
+          updatedAt: typeof mObj.updatedAt === 'string' && mObj.updatedAt ? mObj.updatedAt.slice(0, 40) : nowIso,
+        });
+      }
+
+      // Validate closures
+      const rawClosures = Array.isArray(backup.closures) ? backup.closures : [];
+      if (rawClosures.length > 2000) {
+        return res.status(400).json({ error: 'O backup excede o limite de 2.000 fechamentos diários.' });
+      }
+      const cleanClosuresMap = new Map<
+        string,
+        {
+          date: string;
+          targetKcal: number;
+          consumedKcal: number;
+          balanceKcal: number;
+          adjustmentForNextDaysKcal: number;
+          closed: number;
+          closedAt: string;
+        }
+      >();
+      for (const c of rawClosures) {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) {
+          return res.status(400).json({ error: 'Fechamento de dia inválido no backup.' });
+        }
+        const cObj = c as Record<string, unknown>;
+        if (typeof cObj.date !== 'string' || !ISO_DATE_RE.test(cObj.date)) {
+          return res.status(400).json({ error: 'Data de fechamento inválida no backup.' });
+        }
+        const targetKcal = Math.round(Number(cObj.targetKcal ?? 0));
+        const consumedKcal = Math.round(Number(cObj.consumedKcal ?? 0));
+        const balanceKcal = Math.round(Number(cObj.balanceKcal ?? consumedKcal - targetKcal));
+        const adj = Math.round(Number(cObj.adjustmentForNextDaysKcal ?? 0));
+        if (
+          !Number.isFinite(targetKcal) || targetKcal < 0 || targetKcal > 15000 ||
+          !Number.isFinite(consumedKcal) || consumedKcal < 0 || consumedKcal > 25000 ||
+          !Number.isFinite(balanceKcal) || balanceKcal < -25000 || balanceKcal > 25000 ||
+          !Number.isFinite(adj) || adj < -500 || adj > 500
+        ) {
+          return res.status(400).json({ error: 'Valores inválidos em fechamento de dia no backup.' });
+        }
+        cleanClosuresMap.set(cObj.date, {
+          date: cObj.date,
+          targetKcal,
+          consumedKcal,
+          balanceKcal,
+          adjustmentForNextDaysKcal: adj,
+          closed: cObj.closed === false ? 0 : 1,
+          closedAt: typeof cObj.closedAt === 'string' && cObj.closedAt ? cObj.closedAt.slice(0, 40) : nowIso,
+        });
+      }
+
+      // Validate weights
+      const rawWeights = Array.isArray(backup.weights) ? backup.weights : [];
+      if (rawWeights.length > 2000) {
+        return res.status(400).json({ error: 'O backup excede o limite de 2.000 registros de peso.' });
+      }
+      const cleanWeights: Array<{
+        date: string;
+        weightKg: number;
+        note: string | null;
+        createdAt: string;
+      }> = [];
+      for (const w of rawWeights) {
+        if (!w || typeof w !== 'object' || Array.isArray(w)) {
+          return res.status(400).json({ error: 'Registro de peso inválido no backup.' });
+        }
+        const wObj = w as Record<string, unknown>;
+        const weightKg = Number(wObj.weightKg);
+        if (
+          typeof wObj.date !== 'string' ||
+          !ISO_DATE_RE.test(wObj.date) ||
+          !Number.isFinite(weightKg) ||
+          weightKg < 30 ||
+          weightKg > 300
+        ) {
+          return res.status(400).json({ error: 'Data ou valor de peso inválido no backup.' });
+        }
+        const note = typeof wObj.note === 'string' && wObj.note.trim() ? wObj.note.trim().slice(0, 120) : null;
+        cleanWeights.push({
+          date: wObj.date,
+          weightKg: Number(weightKg.toFixed(1)),
+          note,
+          createdAt: typeof wObj.createdAt === 'string' && wObj.createdAt ? wObj.createdAt.slice(0, 40) : nowIso,
+        });
+      }
+
+      // Validate custom foods
+      const rawCustomFoods = Array.isArray(backup.customFoods) ? backup.customFoods : [];
+      if (rawCustomFoods.length > 500) {
+        return res.status(400).json({ error: 'O backup excede o limite de 500 alimentos personalizados.' });
+      }
+      const cleanCustomFoodsMap = new Map<
+        string,
+        {
+          id: string;
+          name: string;
+          group: FoodGroupId;
+          unitSingular: string;
+          unitPlural: string;
+          kcalPerUnit: number;
+          proteinPerUnit: number;
+          carbsPerUnit: number;
+          fatPerUnit: number;
+        }
+      >();
+      for (let i = 0; i < rawCustomFoods.length; i += 1) {
+        const cf = rawCustomFoods[i];
+        if (!cf || typeof cf !== 'object' || Array.isArray(cf)) {
+          return res.status(400).json({ error: 'Alimento personalizado inválido no backup.' });
+        }
+        const cfObj = cf as Record<string, unknown>;
+        const cfName = typeof cfObj.name === 'string' ? cfObj.name.trim().slice(0, 90) : '';
+        const kcalPerUnit = Number(cfObj.kcalPerUnit);
+        if (!cfName || !Number.isFinite(kcalPerUnit) || kcalPerUnit < 0 || kcalPerUnit > 3000) {
+          return res.status(400).json({ error: 'Dados inválidos em alimento personalizado no backup.' });
+        }
+        const id =
+          typeof cfObj.id === 'string' && cfObj.id.trim()
+            ? cfObj.id.trim().slice(0, 80)
+            : `custom_restored_${i}`;
+        cleanCustomFoodsMap.set(id, {
+          id,
+          name: cfName,
+          group: VALID_GROUPS.has(cfObj.group as FoodGroupId)
+            ? (cfObj.group as FoodGroupId)
+            : 'paes_biscoitos_bolos',
+          unitSingular:
+            typeof cfObj.unitSingular === 'string' && cfObj.unitSingular.trim()
+              ? cfObj.unitSingular.trim().slice(0, 40)
+              : 'porção',
+          unitPlural:
+            typeof cfObj.unitPlural === 'string' && cfObj.unitPlural.trim()
+              ? cfObj.unitPlural.trim().slice(0, 40)
+              : 'porções',
+          kcalPerUnit: Math.round(kcalPerUnit),
+          proteinPerUnit: Math.max(0, Number(Number(cfObj.proteinPerUnit ?? 0).toFixed(1)) || 0),
+          carbsPerUnit: Math.max(0, Number(Number(cfObj.carbsPerUnit ?? 0).toFixed(1)) || 0),
+          fatPerUnit: Math.max(0, Number(Number(cfObj.fatPerUnit ?? 0).toFixed(1)) || 0),
+        });
+      }
+
+      // Apply full restore atomically inside a SQLite transaction
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec('DELETE FROM meals; DELETE FROM daily_closures; DELETE FROM weights; DELETE FROM custom_foods; DELETE FROM profile;');
+
+        db.prepare(`
+          INSERT INTO profile (
+            id, name, height_cm, current_weight_kg, start_weight_kg, target_weight_kg,
+            timeframe_weeks, age, sex, activity_level, manual_daily_kcal,
+            daily_adjustment_kcal, adjustment_days_remaining, timezone, created_at, updated_at
+          ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          name,
+          heightCm,
+          currentWeightKg,
+          startWeightKg,
+          targetWeightKg,
+          timeframeWeeks,
+          age,
+          sex,
+          activityLevel,
+          manualDailyKcal,
+          dailyAdjustmentKcal,
+          adjustmentDaysRemaining,
+          timezone,
+          profileCreatedAt,
+          profileUpdatedAt
+        );
+
+        const insertMeal = db.prepare(`
+          INSERT INTO meals (date, meal_type, label, total_kcal, protein_g, carbs_g, fat_g, items_json, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const m of cleanMeals) {
+          insertMeal.run(
+            m.date,
+            m.mealType,
+            m.label,
+            m.totalKcal,
+            m.proteinG,
+            m.carbsG,
+            m.fatG,
+            m.itemsJson,
+            m.createdAt,
+            m.updatedAt
+          );
+        }
+
+        const insertClosure = db.prepare(`
+          INSERT INTO daily_closures (date, target_kcal, consumed_kcal, balance_kcal, adjustment_for_next_days_kcal, closed, closed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const c of cleanClosuresMap.values()) {
+          insertClosure.run(
+            c.date,
+            c.targetKcal,
+            c.consumedKcal,
+            c.balanceKcal,
+            c.adjustmentForNextDaysKcal,
+            c.closed,
+            c.closedAt
+          );
+        }
+
+        const insertWeight = db.prepare(
+          'INSERT INTO weights (date, weight_kg, note, created_at) VALUES (?, ?, ?, ?)'
+        );
+        for (const w of cleanWeights) {
+          insertWeight.run(w.date, w.weightKg, w.note, w.createdAt);
+        }
+
+        const insertCustomFood = db.prepare(`
+          INSERT INTO custom_foods (
+            id, name, food_group, unit_singular, unit_plural,
+            kcal_per_unit, protein_per_unit, carbs_per_unit, fat_per_unit, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const cf of cleanCustomFoodsMap.values()) {
+          insertCustomFood.run(
+            cf.id,
+            cf.name,
+            cf.group,
+            cf.unitSingular,
+            cf.unitPlural,
+            cf.kcalPerUnit,
+            cf.proteinPerUnit,
+            cf.carbsPerUnit,
+            cf.fatPerUnit,
+            nowIso
+          );
+        }
+
+        db.exec('COMMIT');
+      } catch (txErr) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error if transaction already aborted
+        }
+        throw txErr;
+      }
+
+      res.json(readFullState(timezone));
+    } catch (err) {
+      console.error('Error restoring JSON backup:', err);
+      res.status(500).json({ error: 'Erro ao restaurar o arquivo de backup.' });
+    }
+  });
+
+  // Export all user data in CSV format for external backup
+  app.get('/api/export/csv', (req, res) => {
+    try {
+      const tz = typeof req.query.tz === 'string' ? req.query.tz : undefined;
+      const state = readFullState(tz);
       const csv = buildCsvBackup(state);
       const filename = `pratocerto-backup-${state.todayDate}.csv`;
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');

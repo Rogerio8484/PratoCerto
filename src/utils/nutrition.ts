@@ -21,7 +21,128 @@ const ACTIVITY_MULTIPLIERS: Record<ActivityLevel, number> = {
   ativo: 1.725,
 };
 
-export function getTodayIsoDate(now = new Date()): string {
+export const DEFAULT_TIMEZONE = 'America/Sao_Paulo';
+
+export interface TimeZoneOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+}
+
+export const TIMEZONE_OPTIONS: TimeZoneOption[] = [
+  { id: 'America/Sao_Paulo', label: 'Brasília / Sudeste / Sul / Nordeste (UTC-3)', shortLabel: 'Brasília (UTC-3)' },
+  { id: 'America/Fortaleza', label: 'Nordeste — Fortaleza / Natal / Salvador (UTC-3)', shortLabel: 'Nordeste (UTC-3)' },
+  { id: 'America/Belem', label: 'Norte — Belém / Macapá (UTC-3)', shortLabel: 'Belém (UTC-3)' },
+  { id: 'America/Manaus', label: 'Amazonas / Rondônia / Roraima (UTC-4)', shortLabel: 'Manaus (UTC-4)' },
+  { id: 'America/Cuiaba', label: 'Mato Grosso / Mato Grosso do Sul (UTC-4)', shortLabel: 'Cuiabá (UTC-4)' },
+  { id: 'America/Rio_Branco', label: 'Acre (UTC-5)', shortLabel: 'Acre (UTC-5)' },
+  { id: 'America/Noronha', label: 'Fernando de Noronha (UTC-2)', shortLabel: 'Noronha (UTC-2)' },
+  { id: 'Europe/Lisbon', label: 'Portugal — Lisboa', shortLabel: 'Lisboa' },
+  { id: 'America/New_York', label: 'Estados Unidos — Nova York', shortLabel: 'Nova York' },
+  { id: 'Europe/London', label: 'Reino Unido — Londres', shortLabel: 'Londres' },
+  { id: 'UTC', label: 'Horário Universal (UTC)', shortLabel: 'UTC' },
+];
+
+export function isValidTimeZone(tz: unknown): tz is string {
+  if (typeof tz !== 'string') return false;
+  const trimmed = tz.trim();
+  if (!trimmed || trimmed.length > 80) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getBrowserTimeZone(): string {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (isValidTimeZone(resolved)) {
+      return resolved;
+    }
+  } catch {
+    // Fallback below
+  }
+  return DEFAULT_TIMEZONE;
+}
+
+export function getTimeZoneShortLabel(timeZone: string): string {
+  const known = TIMEZONE_OPTIONS.find((opt) => opt.id === timeZone);
+  if (known) return known.shortLabel;
+  const parts = timeZone.split('/');
+  return parts[parts.length - 1]?.replace(/_/g, ' ') || timeZone;
+}
+
+export function getIsoDateInTimeZone(timeZone: string, now = new Date()): string {
+  const safeTz = isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIMEZONE;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: safeTz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const year = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${year}-${month}-${day}`;
+}
+
+export function formatTimeInTimeZone(timeZone: string, now = new Date()): string {
+  const safeTz = isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIMEZONE;
+  const parts = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: safeTz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const rawHour = parts.find((p) => p.type === 'hour')?.value ?? '00';
+  const hour = rawHour === '24' ? '00' : rawHour.padStart(2, '0');
+  const minute = (parts.find((p) => p.type === 'minute')?.value ?? '00').padStart(2, '0');
+  return `${hour}:${minute}`;
+}
+
+export function getMsUntilNextMidnightInTimeZone(timeZone: string, now = new Date()): number {
+  const safeTz = isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIMEZONE;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: safeTz,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+  const second = Number(parts.find((p) => p.type === 'second')?.value ?? 0);
+  const elapsedSeconds = hour * 3600 + minute * 60 + second;
+  const secondsRemaining = Math.max(1, 86400 - elapsedSeconds + 1);
+  return secondsRemaining * 1000;
+}
+
+export function findUnclosedPastDates(
+  mealDates: string[],
+  closures: Pick<DailyClosure, 'date' | 'closed'>[],
+  todayDate: string,
+  previousDate?: string
+): string[] {
+  const closedDates = new Set(closures.filter((c) => c.closed).map((c) => c.date));
+  const candidates = new Set<string>();
+  for (const d of mealDates) {
+    if (d < todayDate && !closedDates.has(d)) {
+      candidates.add(d);
+    }
+  }
+  if (previousDate && previousDate < todayDate && !closedDates.has(previousDate)) {
+    candidates.add(previousDate);
+  }
+  return Array.from(candidates).sort((a, b) => a.localeCompare(b));
+}
+
+export function getTodayIsoDate(now = new Date(), timeZone?: string): string {
+  if (timeZone && isValidTimeZone(timeZone)) {
+    return getIsoDateInTimeZone(timeZone, now);
+  }
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');

@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   CalendarCheck2,
+  Clock,
   Download,
   LineChart,
   Search,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import type {
   ActivityLevel,
@@ -18,7 +20,15 @@ import type {
 } from './types';
 import { api } from './lib/api';
 import { BASE_FOODS } from './data/foods';
-import { addDaysToIsoDate, calculatePlanMetrics } from './utils/nutrition';
+import {
+  addDaysToIsoDate,
+  calculatePlanMetrics,
+  formatTimeInTimeZone,
+  getBrowserTimeZone,
+  getIsoDateInTimeZone,
+  getMsUntilNextMidnightInTimeZone,
+  isValidTimeZone,
+} from './utils/nutrition';
 import { OnboardingForm } from './components/OnboardingForm';
 import { TodayView } from './components/TodayView';
 import { MealBuilderView } from './components/MealBuilderView';
@@ -35,6 +45,7 @@ interface ActiveBuilder {
 }
 
 const ACTIVE_DATE_STORAGE_KEY = 'pratocerto_active_date';
+const TIMEZONE_STORAGE_KEY = 'pratocerto_timezone';
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const NAV_TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -45,14 +56,54 @@ const NAV_TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ cl
   { id: 'pesquisar', label: 'Pesquisar', icon: Search },
 ];
 
+function readSavedTimeZone(): string {
+  try {
+    const saved = window.localStorage.getItem(TIMEZONE_STORAGE_KEY);
+    if (isValidTimeZone(saved)) return saved;
+  } catch {
+    // Ignore storage access errors
+  }
+  return getBrowserTimeZone();
+}
+
+function saveTimeZoneLocally(tz: string) {
+  try {
+    window.localStorage.setItem(TIMEZONE_STORAGE_KEY, tz);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatBrDayMonth(isoDate: string): string {
+  const [, month, day] = isoDate.split('-');
+  if (!month || !day) return isoDate;
+  return `${day}/${month}`;
+}
+
 export default function App() {
   const [state, setState] = useState<AppStatePayload | null>(null);
+  const [userTimeZone, setUserTimeZone] = useState<string>(() => readSavedTimeZone());
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const [activeDate, setActiveDate] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [midnightNotice, setMidnightNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('hoje');
   const [builder, setBuilder] = useState<ActiveBuilder | null>(null);
+
+  const lastKnownTodayRef = useRef<string>('');
+  const rolloverBusyRef = useRef(false);
+
+  const localTodayDate = useMemo(
+    () => getIsoDateInTimeZone(userTimeZone, nowTick),
+    [userTimeZone, nowTick]
+  );
+
+  const localClockText = useMemo(
+    () => formatTimeInTimeZone(userTimeZone, nowTick),
+    [userTimeZone, nowTick]
+  );
 
   const syncInitialActiveDate = useCallback((todayIso: string) => {
     try {
@@ -80,16 +131,46 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getState();
+      const initialTz = readSavedTimeZone();
+      const data = await api.getState(initialTz);
       const params = new URLSearchParams(window.location.search);
+
+      let workingState = data;
       if (!data.profile && params.get('autostart') === '1') {
-        const seeded = await api.seedDemo();
-        setState(seeded);
-        syncInitialActiveDate(seeded.todayDate);
-      } else {
-        setState(data);
-        syncInitialActiveDate(data.todayDate);
+        workingState = await api.seedDemo();
       }
+
+      const resolvedTz =
+        workingState.profile?.timezone && isValidTimeZone(workingState.profile.timezone)
+          ? workingState.profile.timezone
+          : initialTz;
+      setUserTimeZone(resolvedTz);
+      saveTimeZoneLocally(resolvedTz);
+
+      const resolvedToday = getIsoDateInTimeZone(resolvedTz);
+      lastKnownTodayRef.current = resolvedToday;
+
+      // Auto-close any open past days that crossed midnight (00:00) while app was closed
+      if (workingState.profile) {
+        try {
+          const autoClosed = await api.autoCloseDays({
+            todayDate: resolvedToday,
+            timezone: resolvedTz,
+          });
+          workingState = autoClosed;
+          if (autoClosed.autoClosedDates.length > 0) {
+            const lastClosed = autoClosed.autoClosedDates[autoClosed.autoClosedDates.length - 1];
+            setMidnightNotice(
+              `Virada automática (00:00): o dia ${formatBrDayMonth(lastClosed)} foi encerrado automaticamente e hoje (${formatBrDayMonth(resolvedToday)}) foi iniciado.`
+            );
+          }
+        } catch {
+          // Non-blocking on initial boot
+        }
+      }
+
+      setState(workingState);
+      syncInitialActiveDate(resolvedToday);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao conectar ao banco local.');
     } finally {
@@ -101,7 +182,68 @@ export default function App() {
     loadInitial();
   }, [loadInitial]);
 
-  const currentWorkingDate = activeDate || state?.todayDate || '';
+  // Keep live regional clock updated every 15s
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowTick(new Date());
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Trigger automatic midnight rollover right at 00:00 in user's selected region
+  const triggerMidnightRollover = useCallback(
+    async (prevToday: string, nextToday: string, tz: string) => {
+      if (rolloverBusyRef.current) return;
+      rolloverBusyRef.current = true;
+      try {
+        const res = await api.autoCloseDays({
+          todayDate: nextToday,
+          previousDate: prevToday,
+          timezone: tz,
+        });
+        setState(res);
+        updateActiveDate(nextToday);
+        setBuilder(null);
+        setMidnightNotice(
+          `Meia-noite (00:00): o dia ${formatBrDayMonth(prevToday)} foi encerrado automaticamente e o dia ${formatBrDayMonth(nextToday)} foi iniciado.`
+        );
+      } catch {
+        // Retry on next tick if transient network error
+      } finally {
+        rolloverBusyRef.current = false;
+      }
+    },
+    [updateActiveDate]
+  );
+
+  // Detect midnight rollover both from 15s clock tick and exact timeout to 00:00:01
+  useEffect(() => {
+    if (!state?.profile) return;
+
+    const prevKnown = lastKnownTodayRef.current;
+    if (prevKnown && localTodayDate > prevKnown) {
+      lastKnownTodayRef.current = localTodayDate;
+      void triggerMidnightRollover(prevKnown, localTodayDate, userTimeZone);
+    } else if (!prevKnown) {
+      lastKnownTodayRef.current = localTodayDate;
+    }
+
+    const msToMidnight = getMsUntilNextMidnightInTimeZone(userTimeZone, new Date());
+    const timeoutId = window.setTimeout(() => {
+      const now = new Date();
+      setNowTick(now);
+      const nextIso = getIsoDateInTimeZone(userTimeZone, now);
+      const previousIso = lastKnownTodayRef.current;
+      if (previousIso && nextIso > previousIso) {
+        lastKnownTodayRef.current = nextIso;
+        void triggerMidnightRollover(previousIso, nextIso, userTimeZone);
+      }
+    }, Math.min(msToMidnight, 2_147_483_647));
+
+    return () => window.clearTimeout(timeoutId);
+  }, [state?.profile, localTodayDate, userTimeZone, triggerMidnightRollover]);
+
+  const currentWorkingDate = activeDate || localTodayDate || state?.todayDate || '';
 
   const allFoods = useMemo(
     () => [...BASE_FOODS, ...(state?.customFoods ?? [])],
@@ -147,8 +289,50 @@ export default function App() {
     age: number;
     sex: BiologicalSex;
     activityLevel: ActivityLevel;
+    timezone?: string;
   }) {
-    await runMutation(() => api.saveProfile(payload));
+    const tzToUse = payload.timezone && isValidTimeZone(payload.timezone)
+      ? payload.timezone
+      : userTimeZone;
+    const next = await runMutation(() => api.saveProfile({ ...payload, timezone: tzToUse }));
+    if (next.profile?.timezone && isValidTimeZone(next.profile.timezone)) {
+      setUserTimeZone(next.profile.timezone);
+      saveTimeZoneLocally(next.profile.timezone);
+      const nextToday = getIsoDateInTimeZone(next.profile.timezone);
+      lastKnownTodayRef.current = nextToday;
+      if (!activeDate) {
+        updateActiveDate(nextToday);
+      }
+    }
+  }
+
+  async function handleUpdateTimezone(nextTimezone: string) {
+    if (!isValidTimeZone(nextTimezone)) return;
+    const prevToday = getIsoDateInTimeZone(userTimeZone);
+    const nextToday = getIsoDateInTimeZone(nextTimezone);
+    setUserTimeZone(nextTimezone);
+    saveTimeZoneLocally(nextTimezone);
+    setNowTick(new Date());
+    await runMutation(() => api.updateTimezone(nextTimezone));
+    lastKnownTodayRef.current = nextToday;
+    if (activeDate === prevToday) {
+      updateActiveDate(nextToday);
+    }
+  }
+
+  async function handleRestoreBackup(backupPayload: unknown) {
+    const next = await runMutation(() => api.restoreBackup(backupPayload));
+    const restoredTz =
+      next.profile?.timezone && isValidTimeZone(next.profile.timezone)
+        ? next.profile.timezone
+        : userTimeZone;
+    setUserTimeZone(restoredTz);
+    saveTimeZoneLocally(restoredTz);
+    const restoredToday = getIsoDateInTimeZone(restoredTz);
+    lastKnownTodayRef.current = restoredToday;
+    updateActiveDate(restoredToday);
+    setBuilder(null);
+    setMidnightNotice(null);
   }
 
   async function handleSetManualKcal(kcal: number | null) {
@@ -206,6 +390,36 @@ export default function App() {
     setActiveTab('hoje');
   }
 
+  async function handleEditDayFromSummary(date: string) {
+    if (!state) return;
+    const isDateClosed = Boolean(state.closures.find((c) => c.date === date)?.closed);
+    if (isDateClosed) {
+      await runMutation(() => api.reopenDay(date));
+    }
+    updateActiveDate(date);
+    setBuilder(null);
+    setActiveTab('hoje');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  async function handleEditMealFromSummary(date: string, meal: MealLog) {
+    if (!state) return;
+    const isDateClosed = Boolean(state.closures.find((c) => c.date === date)?.closed);
+    if (isDateClosed) {
+      await runMutation(() => api.reopenDay(date));
+    }
+    updateActiveDate(date);
+    setBuilder({ mode: meal.mealType, editingMeal: meal });
+    setActiveTab('hoje');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  function handleSelectDate(isoDate: string) {
+    if (!ISO_DATE_RE.test(isoDate)) return;
+    updateActiveDate(isoDate);
+    setBuilder(null);
+  }
+
   function handleNextDay(fromDate?: string) {
     if (!currentWorkingDate) return;
     const baseDate = fromDate || currentWorkingDate;
@@ -217,10 +431,17 @@ export default function App() {
   }
 
   function handleReturnToRealToday() {
-    if (!state) return;
-    updateActiveDate(state.todayDate);
+    updateActiveDate(localTodayDate);
     setBuilder(null);
     setActiveTab('hoje');
+  }
+
+  function handleOpenTimezoneSettings() {
+    setBuilder(null);
+    setActiveTab('plano');
+    window.setTimeout(() => {
+      document.getElementById('plan-timezone-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
   }
 
   async function handleAddWeight(payload: { date: string; weightKg: number; note?: string }) {
@@ -267,6 +488,7 @@ export default function App() {
     return (
       <OnboardingForm
         onSubmit={handleSaveProfile}
+        onRestoreBackup={handleRestoreBackup}
         saving={saving}
         error={error}
       />
@@ -318,15 +540,16 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Single primary action */}
+          {/* Zone 3: Single primary action (download full JSON backup) */}
           <div className="flex items-center shrink-0">
             <a
-              href="/api/export/csv"
+              href={`/api/backup/export?tz=${encodeURIComponent(userTimeZone)}`}
               download
+              data-testid="header-backup-link"
               className="min-h-[42px] px-4 py-2 rounded-xl bg-[#14532D] text-white text-sm font-semibold hover:bg-[#166534] hover:shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Exportar CSV</span>
+              <span>Baixar backup</span>
             </a>
           </div>
         </div>
@@ -334,6 +557,27 @@ export default function App() {
 
       {/* Main Content Workspace */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        {midnightNotice && (
+          <div
+            role="status"
+            data-testid="midnight-rollover-banner"
+            className="mb-6 bg-[#F2F7F3] border border-[#C6DBC9] rounded-xl px-4 py-3 text-sm text-[#14532D] flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{midnightNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMidnightNotice(null)}
+              aria-label="Fechar aviso"
+              className="p-1 rounded-lg hover:bg-[#DCECE0] text-[#14532D] shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {error && (
           <div
             role="alert"
@@ -360,7 +604,9 @@ export default function App() {
             profile={state.profile}
             plan={plan}
             todayDate={currentWorkingDate}
-            realTodayDate={state.todayDate}
+            realTodayDate={localTodayDate}
+            userTimeZone={userTimeZone}
+            localClockText={localClockText}
             todayMeals={todayMeals}
             closures={state.closures}
             todayClosure={todayClosure}
@@ -369,7 +615,9 @@ export default function App() {
             onCloseDay={() => handleCloseDay(currentWorkingDate)}
             onReopenDay={() => handleReopenDay(currentWorkingDate)}
             onNextDay={() => handleNextDay(currentWorkingDate)}
+            onSelectDate={handleSelectDate}
             onReturnToToday={handleReturnToRealToday}
+            onOpenTimezoneSettings={handleOpenTimezoneSettings}
             closingDay={saving}
           />
         ) : activeTab === 'resumo' ? (
@@ -381,6 +629,8 @@ export default function App() {
             closures={state.closures}
             onCloseDay={handleCloseDay}
             onReopenDay={handleReopenDay}
+            onEditDay={handleEditDayFromSummary}
+            onEditMeal={handleEditMealFromSummary}
             onNextDay={handleNextDay}
             closingDay={saving}
           />
@@ -388,7 +638,12 @@ export default function App() {
           <PlanView
             profile={state.profile}
             plan={plan}
+            userTimeZone={userTimeZone}
+            localClockText={localClockText}
+            localTodayDate={localTodayDate}
             onSetManualKcal={handleSetManualKcal}
+            onUpdateTimezone={handleUpdateTimezone}
+            onRestoreBackup={handleRestoreBackup}
             onSaveProfile={handleSaveProfile}
             saving={saving}
           />

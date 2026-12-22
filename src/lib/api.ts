@@ -21,7 +21,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getState: () => requestJson<AppStatePayload>('/api/state'),
+  getState: (tz?: string) =>
+    requestJson<AppStatePayload>(
+      tz ? `/api/state?tz=${encodeURIComponent(tz)}` : '/api/state'
+    ),
 
   seedDemo: () => requestJson<AppStatePayload>('/api/seed-demo', { method: 'POST' }),
 
@@ -34,10 +37,17 @@ export const api = {
     age: number;
     sex: BiologicalSex;
     activityLevel: ActivityLevel;
+    timezone?: string;
   }) =>
     requestJson<AppStatePayload>('/api/profile', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+
+  updateTimezone: (timezone: string) =>
+    requestJson<AppStatePayload>('/api/profile/timezone', {
+      method: 'PATCH',
+      body: JSON.stringify({ timezone }),
     }),
 
   setManualDailyKcal: (manualDailyKcal: number | null) =>
@@ -68,6 +78,12 @@ export const api = {
       method: 'DELETE',
     }),
 
+  autoCloseDays: (payload: { todayDate: string; previousDate?: string; timezone?: string }) =>
+    requestJson<AppStatePayload & { autoClosedDates: string[] }>('/api/days/auto-close', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   closeDay: (date: string) =>
     requestJson<AppStatePayload>(`/api/days/${encodeURIComponent(date)}/close`, {
       method: 'POST',
@@ -76,6 +92,12 @@ export const api = {
   reopenDay: (date: string) =>
     requestJson<AppStatePayload>(`/api/days/${encodeURIComponent(date)}/reopen`, {
       method: 'POST',
+    }),
+
+  restoreBackup: (backupPayload: unknown) =>
+    requestJson<AppStatePayload>('/api/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(backupPayload),
     }),
 
   addWeight: (payload: { date: string; weightKg: number; note?: string }) =>
