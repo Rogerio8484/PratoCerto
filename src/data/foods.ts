@@ -24,8 +24,8 @@ export const FOOD_GROUPS: FoodGroupMeta[] = [
   },
   {
     id: 'paes_biscoitos_bolos',
-    label: 'Pães, biscoitos e bolos',
-    description: 'Opções para café da manhã e lanches em fatias e unidades.',
+    label: 'Pães, biscoitos, bolos e sobremesas',
+    description: 'Opções para café da manhã, lanches e sobremesas em fatias, bolas e unidades.',
   },
   {
     id: 'frutas',
@@ -322,6 +322,34 @@ export const BASE_FOODS: FoodItem[] = [
     defaultMinQty: 1,
     defaultMaxQty: 2.5,
   },
+  {
+    id: 'sopa_carne_legumes_macarrao',
+    name: 'Sopa de carne com legumes e macarrão',
+    group: 'pratos_completos',
+    unitSingular: 'concha',
+    unitPlural: 'conchas',
+    unitHint: 'concha média (~130 ml)',
+    kcalPerUnit: 115,
+    proteinPerUnit: 7.5,
+    carbsPerUnit: 13.5,
+    fatPerUnit: 3.2,
+    defaultMinQty: 2,
+    defaultMaxQty: 4,
+  },
+  {
+    id: 'canja_galinha_legumes_arroz',
+    name: 'Canja de galinha com legumes e arroz',
+    group: 'pratos_completos',
+    unitSingular: 'concha',
+    unitPlural: 'conchas',
+    unitHint: 'concha média (~130 ml)',
+    kcalPerUnit: 105,
+    proteinPerUnit: 7.8,
+    carbsPerUnit: 12.5,
+    fatPerUnit: 2.5,
+    defaultMinQty: 2,
+    defaultMaxQty: 4,
+  },
 
   // Arroz, feijão e massas
   {
@@ -546,6 +574,20 @@ export const BASE_FOODS: FoodItem[] = [
     fatPerUnit: 6.5,
     defaultMinQty: 0.5,
     defaultMaxQty: 1.5,
+  },
+  {
+    id: 'sorvete_chocolate_natural',
+    name: 'Sorvete de chocolate 100% natural',
+    group: 'paes_biscoitos_bolos',
+    unitSingular: 'bola',
+    unitPlural: 'bolas',
+    unitHint: 'bola média (~60 g)',
+    kcalPerUnit: 110,
+    proteinPerUnit: 2.8,
+    carbsPerUnit: 14.0,
+    fatPerUnit: 4.8,
+    defaultMinQty: 1,
+    defaultMaxQty: 3,
   },
 
   // Frutas

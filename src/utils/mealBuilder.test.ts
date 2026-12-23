@@ -221,3 +221,26 @@ test('assemblePlateWithAllSelected includes every chosen food in whole integer p
   assert.equal(leitePo.kcalPerUnit, 130);
 });
 
+test('includes Sopa de carne, Canja de galinha, and Sorvete de chocolate 100% natural', () => {
+  const sopa = byId('sopa_carne_legumes_macarrao');
+  const canja = byId('canja_galinha_legumes_arroz');
+  const sorvete = byId('sorvete_chocolate_natural');
+
+  assert.equal(sopa.group, 'pratos_completos');
+  assert.equal(sopa.unitSingular, 'concha');
+  assert.ok(sopa.kcalPerUnit > 0);
+
+  assert.equal(canja.group, 'pratos_completos');
+  assert.equal(canja.unitSingular, 'concha');
+  assert.ok(canja.kcalPerUnit > 0);
+
+  assert.equal(sorvete.group, 'paes_biscoitos_bolos');
+  assert.equal(sorvete.unitSingular, 'bola');
+  assert.ok(sorvete.kcalPerUnit > 0);
+
+  const dinnerPlate = assemblePlateWithAllSelected([sopa, sorvete], 450);
+  assert.equal(dinnerPlate.length, 2);
+  assert.ok(dinnerPlate.some((i) => i.foodId === 'sopa_carne_legumes_macarrao'));
+  assert.ok(dinnerPlate.some((i) => i.foodId === 'sorvete_chocolate_natural'));
+});
+

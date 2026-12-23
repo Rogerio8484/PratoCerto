@@ -4,8 +4,8 @@ import {
   CalendarCheck2,
   Clock,
   Download,
+  Globe,
   LineChart,
-  Search,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -13,7 +13,6 @@ import type {
   ActivityLevel,
   AppStatePayload,
   BiologicalSex,
-  FoodSearchResult,
   MealLog,
   MealType,
   PlateItem,
@@ -34,10 +33,10 @@ import { TodayView } from './components/TodayView';
 import { MealBuilderView } from './components/MealBuilderView';
 import { PlanView } from './components/PlanView';
 import { WeightView } from './components/WeightView';
-import { FoodSearchView } from './components/FoodSearchView';
+import { WebBrowserView } from './components/WebBrowserView';
 import { SummaryView } from './components/SummaryView';
 
-type TabId = 'hoje' | 'resumo' | 'plano' | 'peso' | 'pesquisar';
+type TabId = 'hoje' | 'resumo' | 'plano' | 'peso' | 'navegador';
 
 interface ActiveBuilder {
   mode: MealType;
@@ -53,7 +52,7 @@ const NAV_TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ cl
   { id: 'resumo', label: 'Resumo', icon: BarChart3 },
   { id: 'plano', label: 'Plano', icon: SlidersHorizontal },
   { id: 'peso', label: 'Peso', icon: LineChart },
-  { id: 'pesquisar', label: 'Pesquisar', icon: Search },
+  { id: 'navegador', label: 'Google', icon: Globe },
 ];
 
 function readSavedTimeZone(): string {
@@ -452,30 +451,6 @@ export default function App() {
     await runMutation(() => api.deleteWeight(id));
   }
 
-  async function handleQuickLogFood(payload: {
-    date: string;
-    mealType: MealType;
-    label: string;
-    items: PlateItem[];
-  }) {
-    await runMutation(() => api.createMeal(payload));
-  }
-
-  async function handleSaveCustomFood(item: FoodSearchResult) {
-    await runMutation(() =>
-      api.addCustomFood({
-        name: item.name,
-        group: item.group,
-        unitSingular: item.unitSingular,
-        unitPlural: item.unitPlural,
-        kcalPerUnit: item.kcal,
-        proteinPerUnit: item.proteinG,
-        carbsPerUnit: item.carbsG,
-        fatPerUnit: item.fatG,
-      })
-    );
-  }
-
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F7F9F7] flex items-center justify-center p-6">
@@ -657,13 +632,7 @@ export default function App() {
             saving={saving}
           />
         ) : (
-          <FoodSearchView
-            todayDate={currentWorkingDate}
-            isTodayClosed={Boolean(todayClosure?.closed)}
-            onQuickLogFood={handleQuickLogFood}
-            onSaveCustomFood={handleSaveCustomFood}
-            saving={saving}
-          />
+          <WebBrowserView />
         )}
       </main>
 
